@@ -1,0 +1,8 @@
+-- Accepted by AnTT on macOS; the theorems of Guard are proved in ../proofs. See RULES.md.
+
+-- The voting rules of Votor, what its guard promises, and small examples.
+pub mod Spec
+pub mod Guard
+pub mod Examples
+pub mod Crash
+pub mod CrashExamples

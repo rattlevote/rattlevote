@@ -1,0 +1,119 @@
+-- Accepted by AnTT (anthropics/rattle 3237c149) on macOS, 19 December 2026. Not yet checked on x86-64
+-- Linux, the only system that AnTT's authors vouch for.
+--
+-- What stays true of the machine, whatever event comes in.
+--
+-- `L` is every vote ever cast, also those that the state forgot. The heart of it: a vote that was
+-- forgotten is of a slot before the root, and no vote is cast there any more.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from native.Bool use eqb
+from std.Bool use Bool, Bool-set, false, true
+from std.List use
+    List, Mem, Mem-prop, Subset, [], eq-or-mem_of_mem-cons, mem-append, mem-append_left,
+    mem-append_right, mem-cons_self, not-mem-nil, ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+from votor.Spec use
+    Held, History, State, Vote, cast_vote, finalize, has, notar_fallback, notarize, opens, skip,
+    skip_fallback, slot_of
+from votor_proofs.Lists use has-true, has-witness
+from votor_proofs.Votes use Friends, Safe, alone, apart, forbids
+use std.Logic.Or
+
+-- The history holds every vote of the slots from its root on.
+abbrev pub Covers : List Vote → History → Type 0
+Covers L h = (v : Vote) → Mem v L → h.root ≤ slot_of v → Mem v h.cast
+
+-- A finalize vote comes with a first vote in its slot, from slot r on.
+abbrev pub Backed : List Vote → ℕ → Type 0
+Backed L r = (k : ℕ) → r ≤ k → Mem (finalize k) L → has (opens k) L ≡ true
+
+pub record Good (L : List Vote) (s : State) : Type 0 where
+  pub safe : Safe L
+  pub backed : Backed L s.now.root
+  pub covers : Covers L s.now
+  pub kept : Subset s.now.cast L
+  pub disk_backed : Backed L s.disk.root
+  pub disk_covers : Covers L s.disk
+  pub disk_kept : Subset s.disk.cast L
+  pub waiting : (q : Held) → Mem q s.pending → s.now.root ≤ q.block.slot
+
+-- Casting one vote ----------------------------------------------------------------------------
+
+last-or : {A : Type 0} (xs : List A) (x y : A) (P : Type 0)
+    → IsProp P → Mem y (xs ++ [ x ]) → (Mem y xs → P) → (y ≡ x → P) → P
+last-or xs x y P h m f g =
+  Or.elim h (mem-append.0 m) f
+    (λ n. Or.elim h (eq-or-mem_of_mem-cons n) g (λ o. absurd (not-mem-nil o)))
+
+-- What a vote needs to be backed, in the votes cast so far.
+abbrev pub Backing : Vote → List Vote → Type 0
+Backing (notarize b) l = Unit
+Backing (skip k) l = Unit
+Backing (finalize k) l = has (opens k) l ≡ true
+Backing (notar_fallback b) l = Unit
+Backing (skip_fallback k) l = Unit
+
+pub has-sub : {A : Type 0} (f : A → Bool) (xs ys : List A)
+    → Subset xs ys → has f xs ≡ true → has f ys ≡ true
+has-sub f xs ys h e =
+  let w : (x : _) × Mem x xs × (f x ≡ true) = has-witness f xs e in has-true f ys w.0 (h w.0 w.1) w.2
+
+friends-all : (L : List Vote) (s : State) (v : Vote)
+    → Good L s
+    → s.now.root ≤ slot_of v
+    → ((w : Vote) → Mem w s.now.cast → Friends v w)
+    → (w : Vote) → Mem w L → Friends v w
+friends-all L s v g r f w m = go (eqb (slot_of v) (slot_of w)) refl
+  where
+    go : (b : Bool) → eqb (slot_of v) (slot_of w) ≡ b → Friends v w
+    go true e = f w (g.covers w m grind)
+    go false e = apart v w e
+
+safe-snoc : (L : List Vote) (v : Vote)
+    → Safe L → ((w : Vote) → Mem w L → Friends v w) → Safe (L ++ [ v ])
+safe-snoc L v h f a b m n =
+  last-or L v a (forbids a b ≡ false) (Bool-set (forbids a b) false) m
+    (λ ma. last-or L v b (forbids a b ≡ false) (Bool-set (forbids a b) false) n
+      (λ mb. h a b ma mb)
+      (λ eb. rw eb (f a ma).1))
+    (λ ea. last-or L v b (forbids a b ≡ false) (Bool-set (forbids a b) false) n
+      (λ mb. rw ea (f b mb).0)
+      (λ eb. rw (ea, eb) (alone v)))
+
+backed-snoc : (L : List Vote) (v : Vote) (r : ℕ)
+    → Backed L r → Backing v L → Backed (L ++ [ v ]) r
+backed-snoc L v r h c k le m =
+  last-or L v (finalize k) (has (opens k) (L ++ [ v ]) ≡ true) (Bool-set _ true) m
+    (λ n. has-sub (opens k) L (L ++ [ v ]) (λ a. mem-append_left [ v ]) (h k le n))
+    (λ e. has-sub (opens k) L (L ++ [ v ]) (λ a. mem-append_left [ v ]) (rw (← e) at c))
+
+snoc-sub : (xs ys : List Vote) (v : Vote) → Subset xs ys → Subset (xs ++ [ v ]) (ys ++ [ v ])
+snoc-sub xs ys v h a m =
+  last-or xs v a (Mem a (ys ++ [ v ])) Mem-prop m
+    (λ n. mem-append_left [ v ] (h a n))
+    (λ e. rw e (mem-append_right ys mem-cons_self))
+
+covers-snoc : (L l : List Vote) (v : Vote) (r : ℕ)
+    → ((w : Vote) → Mem w L → r ≤ slot_of w → Mem w l)
+    → (w : Vote) → Mem w (L ++ [ v ]) → r ≤ slot_of w → Mem w (l ++ [ v ])
+covers-snoc L l v r h w m le =
+  last-or L v w (Mem w (l ++ [ v ])) Mem-prop m
+    (λ n. mem-append_left [ v ] (h w n le))
+    (λ e. rw e (mem-append_right l mem-cons_self))
+
+pub good-cast : (L : List Vote) (s : State) (v : Vote)
+    → Good L s
+    → s.now.root ≤ slot_of v
+    → ((w : Vote) → Mem w s.now.cast → Friends v w)
+    → Backing v L
+    → Good (L ++ [ v ]) (cast_vote v s)
+good-cast L s v g r f c = record {
+  safe = safe-snoc L v g.safe (friends-all L s v g r f);
+  backed = backed-snoc L v s.now.root g.backed c;
+  disk_backed = backed-snoc L v s.now.root g.backed c;
+  covers = covers-snoc L s.now.cast v s.now.root g.covers;
+  kept = snoc-sub s.now.cast L v g.kept;
+  disk_covers = covers-snoc L s.now.cast v s.now.root g.covers;
+  disk_kept = snoc-sub s.now.cast L v g.kept;
+  waiting = g.waiting }

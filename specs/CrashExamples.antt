@@ -1,0 +1,51 @@
+-- Accepted by AnTT (anthropics/rattle 3237c149) on macOS, 19 December 2026. Not yet checked on x86-64
+-- Linux, the only system that AnTT's authors vouch for.
+--
+-- What a power cut does to each way of sending votes. AnTT computes both sides.
+
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from votor.Crash use
+    Act, event, fresh_box, lost, power_cut, resume, said, said_eager, sync
+from votor.Spec use Block, notarize, parent_ready, replayed
+
+abbrev blk : ℕ → ℕ → Block
+blk k i = record { slot = k; id = i }
+
+abbrev genesis : Block
+genesis = blk 0 100
+
+-- A block is voted for, the power fails before the disk has the record, and then the leader's other
+-- block for the same slot comes in.
+abbrev two_blocks : List Act
+two_blocks = [
+  event (parent_ready 1 genesis), event (replayed (blk 1 11) genesis), power_cut 0,
+  event (parent_ready 1 genesis), event (replayed (blk 1 22) genesis), sync ]
+
+-- Sent at once, the votes contradict each other.
+pub eager_clashes : said_eager (fresh_box genesis) two_blocks ≡ [ notarize (blk 1 11), notarize (blk 1 22) ]
+eager_clashes = refl
+
+-- Sent after the sync, the first vote never left.
+pub patient_is_safe : said (fresh_box genesis) two_blocks ≡ [ notarize (blk 1 22) ]
+patient_is_safe = refl
+
+-- The record is lost after a vote was sent. Starting over from slot 0, with an empty record, is
+-- what `Careful` forbids, and here is why.
+abbrev start_over : List Act
+start_over = [
+  event (parent_ready 1 genesis), event (replayed (blk 1 11) genesis), sync, lost, resume 0,
+  event (parent_ready 1 genesis), event (replayed (blk 1 22) genesis), sync ]
+
+pub starting_over_clashes :
+  said (fresh_box genesis) start_over ≡ [ notarize (blk 1 11), notarize (blk 1 22) ]
+starting_over_clashes = refl
+
+-- With no word from whoever runs it, it stays silent.
+pub silent_without_record :
+  said (fresh_box genesis) [
+      event (parent_ready 1 genesis), event (replayed (blk 1 11) genesis), sync, lost,
+      event (parent_ready 1 genesis), event (replayed (blk 1 22) genesis), sync ]
+    ≡ [ notarize (blk 1 11) ]
+silent_without_record = refl

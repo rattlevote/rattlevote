@@ -1,0 +1,101 @@
+-- Accepted by AnTT (anthropics/rattle 3237c149) on macOS, 19 December 2026. Not yet checked on x86-64
+-- Linux, the only system that AnTT's authors vouch for.
+--
+-- The three theorems of specs/Guard.antt, proved.
+
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, Bool-set, false, true
+from std.List use
+    List, Mem, [], append-nil, append_assoc, eq-or-mem_of_mem-cons, mem-append_right,
+    not-mem-nil, ◌++◌, ◌∷◌
+from std.Path use subst, ◌≡◌
+from votor.Guard use
+    FinalizeAlone, NotarizeOrSkip, OneNotarize, Theorem1, Theorem1-restart, Theorem2,
+    Theorem2-restart, Theorem3, Theorem3-restart
+from votor.Spec use
+    Block, Event, State, Vote, finalize, has, notar_fallback, notarize, opens, react, restart, same, sent,
+    skip, skip_fallback, start
+from votor_proofs.Events use good-react
+from votor_proofs.Steps use Good
+from votor_proofs.Votes use Safe, alone, forbids, same-eq
+use std.Logic.Or
+
+-- Into an equation between Booleans: a member of a list of one is that one.
+of-one : (v w : Vote) (x y : Bool) → Mem w [ v ] → (w ≡ v → x ≡ y) → x ≡ y
+of-one v w x y m f =
+  Or.elim (Bool-set x y) (eq-or-mem_of_mem-cons m) f (λ n. absurd (not-mem-nil n))
+
+-- The vote for the genesis block stands first, though it is never sent.
+pub good-start : (g : Block) → Good [ notarize g ] (start g)
+good-start g = record {
+  safe = λ v w m n.
+    of-one (notarize g) v (forbids v w) false m λ e.
+    of-one (notarize g) w (forbids v w) false n λ f. rw (e, f) (alone (notarize g));
+  backed = λ k le m.
+    of-one (notarize g) (finalize k) (has (opens k) [ notarize g ]) true m λ e. absurd grind;
+  disk_backed = λ k le m.
+    of-one (notarize g) (finalize k) (has (opens k) [ notarize g ]) true m λ e. absurd grind;
+  covers = λ v m le. m;
+  kept = λ v m. m;
+  disk_covers = λ v m le. m;
+  disk_kept = λ v m. m;
+  waiting = λ q m. absurd (not-mem-nil m) }
+
+-- All the votes of a run, after those of `L`.
+safe-run : (L : List Vote) (s : State) (es : List Event) → Good L s → Safe (L ++ sent s es)
+safe-run L s [] g = rw append-nil g.safe
+safe-run L s (e ∷ es) g =
+  let t : State = react e (record s { out = [] }) in
+  subst Safe (append_assoc L t.out (sent t es)) (safe-run (L ++ t.out) t es (good-react L s e g))
+
+pub safe-sent : (g : Block) (es : List Event) → Safe (sent (start g) es)
+safe-sent g es v w m n =
+  safe-run [ notarize g ] (start g) es (good-start g) v w
+    (mem-append_right [ notarize g ] m) (mem-append_right [ notarize g ] n)
+
+-- What a list without contradictions promises -------------------------------------------------
+
+pub one-notarize : (l : List Vote) → Safe l → OneNotarize l
+one-notarize l h a b m n e = same-eq a b (go a b (h (notarize a) (notarize b) m n) e)
+  where
+    go : (a b : Block) → forbids (notarize a) (notarize b) ≡ false → a.slot ≡ b.slot → same a b ≡ true
+    go a b f e = grind_qf
+
+pub notarize-or-skip : (l : List Vote) → Safe l → NotarizeOrSkip l
+notarize-or-skip l h b m n = go (h (notarize b) (skip b.slot) m n)
+  where
+    go : forbids (notarize b) (skip b.slot) ≡ false → ⊥
+    go f = grind_qf
+
+pub finalize-alone : (l : List Vote) → Safe l → FinalizeAlone l
+finalize-alone l h k m =
+  (λ n. no-skip (h (finalize k) (skip k) m n),
+    λ n. no-skip_fallback (h (finalize k) (skip_fallback k) m n),
+    λ b e n. no-notar_fallback b e (h (finalize k) (notar_fallback b) m n))
+  where
+    no-skip : forbids (finalize k) (skip k) ≡ false → ⊥
+    no-skip f = grind_qf
+    no-skip_fallback : forbids (finalize k) (skip_fallback k) ≡ false → ⊥
+    no-skip_fallback f = grind_qf
+    no-notar_fallback : (b : Block) → b.slot ≡ k → forbids (finalize k) (notar_fallback b) ≡ false → ⊥
+    no-notar_fallback b e f = grind_qf
+
+-- The theorems --------------------------------------------------------------------------------
+
+pub theorem1 : Theorem1
+theorem1 g es = one-notarize (sent (start g) es) (safe-sent g es)
+
+pub theorem2 : Theorem2
+theorem2 g es = notarize-or-skip (sent (start g) es) (safe-sent g es)
+
+pub theorem3 : Theorem3
+theorem3 g es = finalize-alone (sent (start g) es) (safe-sent g es)
+
+pub theorem1-restart : Theorem1-restart
+theorem1-restart g es fs = theorem1 g (es ++ (restart ∷ fs))
+
+pub theorem2-restart : Theorem2-restart
+theorem2-restart g es fs = theorem2 g (es ++ (restart ∷ fs))
+
+pub theorem3-restart : Theorem3-restart
+theorem3-restart g es fs = theorem3 g (es ++ (restart ∷ fs))

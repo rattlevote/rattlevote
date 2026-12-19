@@ -1,0 +1,358 @@
+-- Accepted by AnTT (anthropics/rattle 3237c149) on macOS, 19 December 2026. Not yet checked on x86-64
+-- Linux, the only system that AnTT's authors vouch for.
+
+-- The voting rules of Votor, the voting part of Alpenglow: an event goes in, votes come out.
+-- No network, no signatures, no clock: what they decide arrives here as events.
+--
+-- Written from agave-votor 4.3.2 (Apache-2.0), src/event_handler.rs, src/vote_history.rs and
+-- src/event.rs, and from the Alpenglow white paper v1.1, sections 2.4 to 2.6. Where the two differ,
+-- this file follows Agave. Each [R…] is a rule of RULES.md, which has its sources, and each [D…] a
+-- difference listed there.
+--
+-- Numbers are native ℕ, without the 64-bit bound of Agave's slots. A block id, 32 bytes in Agave,
+-- is the number that those bytes spell.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- Lists ---------------------------------------------------------------------------------------
+
+-- Does some element pass the test?
+abbrev pub has : {A : Type 0} → (A → Bool) → List A → Bool
+has f [] = false
+has f (x ∷ xs) = f x || has f xs
+
+-- The elements that pass the test, in their order.
+abbrev pub keep : {A : Type 0} → (A → Bool) → List A → List A
+keep f [] = []
+keep f (x ∷ xs) = cond (f x) (x ∷ keep f xs) (keep f xs)
+
+-- Blocks, votes and events --------------------------------------------------------------------
+
+pub record Block : Type 0 where
+  pub slot : ℕ
+  pub id : ℕ
+
+abbrev pub same : Block → Block → Bool
+same a b = eqb a.slot b.slot && eqb a.id b.id
+
+-- [R1] The five votes.
+pub data Vote : Type 0 where
+  notarize : Block → Vote
+  skip : ℕ → Vote
+  finalize : ℕ → Vote
+  notar_fallback : Block → Vote
+  skip_fallback : ℕ → Vote
+
+abbrev pub slot_of : Vote → ℕ
+slot_of (notarize b) = b.slot
+slot_of (skip k) = k
+slot_of (finalize k) = k
+slot_of (notar_fallback b) = b.slot
+slot_of (skip_fallback k) = k
+
+-- A block that was executed and found valid, and the block it is built on.
+pub record Held : Type 0 where
+  pub block : Block
+  pub parent : Block
+
+abbrev pub held : Block → Block → Held
+held b p = record { block = b; parent = p }
+
+-- A block of `slot` may be built on `parent`.
+pub record Ready : Type 0 where
+  pub slot : ℕ
+  pub parent : Block
+
+abbrev pub ready_on : ℕ → Block → Ready
+ready_on k p = record { slot = k; parent = p }
+
+-- [R2] What can happen. The outside decides when each one is true.
+pub data Event : Type 0 where
+  -- this block was executed here and is valid; the second block is its parent
+  replayed : Block → Block → Event
+  -- this block has a notarization certificate
+  notarized : Block → Event
+  -- a block of this slot may be built on this parent
+  parent_ready : ℕ → Block → Event
+  -- the time to wait for this slot is over
+  timeout : ℕ → Event
+  -- the time to wait for a first sign of this slot's leader is over
+  leader_timeout : ℕ → Event
+  -- the first piece of this slot's block came in
+  first_shred : ℕ → Event
+  -- enough stake voted for this block to make a fallback vote safe
+  safe_to_notar : Block → Event
+  -- enough stake voted otherwise to make a fallback skip safe
+  safe_to_skip : ℕ → Event
+  -- nothing has been final for a while; the slot is the last final one
+  standstill : ℕ → Event
+  -- everything before this slot is settled for good
+  rooted : ℕ → Event
+  -- the program stopped, and starts again from the votes on disk
+  restart : Event
+
+-- State ---------------------------------------------------------------------------------------
+
+-- [R3] What has to outlive a restart (Agave's `VoteHistory`).
+pub record History : Type 0 where
+  pub root : ℕ
+  -- every vote cast in the slots from the root on, oldest first
+  pub cast : List Vote
+  -- blocks with a notarization certificate
+  pub certified : List Block
+  pub ready : List Ready
+
+pub record State : Type 0 where
+  pub now : History
+  -- the history as it was written to disk last
+  pub disk : History
+  -- blocks that could not be voted for yet, in order of slot
+  pub pending : List Held
+  -- slots of which a first piece came in
+  pub shreds : List ℕ
+  -- the votes that the current event sends
+  pub out : List Vote
+
+-- What the votes so far say of a slot ---------------------------------------------------------
+
+-- A vote to notarize a block of slot k, or to skip k: a validator casts one of them for each slot.
+abbrev pub opens : ℕ → Vote → Bool
+opens k (notarize b) = eqb b.slot k
+opens k (skip j) = eqb j k
+opens k (finalize j) = false
+opens k (notar_fallback b) = false
+opens k (skip_fallback j) = false
+
+-- A vote that rules out the finalize vote of slot k.
+abbrev pub spoils : ℕ → Vote → Bool
+spoils k (notarize b) = false
+spoils k (skip j) = eqb j k
+spoils k (finalize j) = false
+spoils k (notar_fallback b) = eqb b.slot k
+spoils k (skip_fallback j) = eqb j k
+
+abbrev pub is_notarize : Block → Vote → Bool
+is_notarize b (notarize a) = same a b
+is_notarize b (skip j) = false
+is_notarize b (finalize j) = false
+is_notarize b (notar_fallback a) = false
+is_notarize b (skip_fallback j) = false
+
+abbrev pub is_finalize : ℕ → Vote → Bool
+is_finalize k (notarize b) = false
+is_finalize k (skip j) = false
+is_finalize k (finalize j) = eqb j k
+is_finalize k (notar_fallback b) = false
+is_finalize k (skip_fallback j) = false
+
+abbrev pub is_notar_fallback : Block → Vote → Bool
+is_notar_fallback b (notarize a) = false
+is_notar_fallback b (skip j) = false
+is_notar_fallback b (finalize j) = false
+is_notar_fallback b (notar_fallback a) = same a b
+is_notar_fallback b (skip_fallback j) = false
+
+abbrev pub is_skip_fallback : ℕ → Vote → Bool
+is_skip_fallback k (notarize b) = false
+is_skip_fallback k (skip j) = false
+is_skip_fallback k (finalize j) = false
+is_skip_fallback k (notar_fallback b) = false
+is_skip_fallback k (skip_fallback j) = eqb j k
+
+-- `Voted`, `BadWindow`, `VotedNotar` and `ItsOver` of the white paper (definition 18).
+abbrev pub voted : History → ℕ → Bool
+voted h k = has (opens k) h.cast
+
+abbrev pub spoiled : History → ℕ → Bool
+spoiled h k = has (spoils k) h.cast
+
+abbrev pub voted_for : History → Block → Bool
+voted_for h b = has (is_notarize b) h.cast
+
+abbrev pub its_over : History → ℕ → Bool
+its_over h k = has (is_finalize k) h.cast
+
+abbrev pub is_certified : History → Block → Bool
+is_certified h b = has (same b) h.certified
+
+abbrev pub is_ready : History → ℕ → Block → Bool
+is_ready h k p = has (λ (r : Ready). eqb r.slot k && same r.parent p) h.ready
+
+-- Leader windows ------------------------------------------------------------------------------
+
+-- [R4] Slots go by fours, each window one leader's.
+abbrev pub first : ℕ → ℕ
+first k = k / 4 * 4
+
+abbrev pub window : ℕ → List ℕ
+window k = [ first k, suc (first k), suc (suc (first k)), suc (suc (suc (first k))) ]
+
+-- [D1] Slot 1 counts as a first slot too: slot 0 is the genesis block's.
+abbrev pub starts_window : ℕ → Bool
+starts_window k = eqb (k % 4) 0 || eqb k 1
+
+-- Casting -------------------------------------------------------------------------------------
+
+-- [R5] A vote is recorded, the record goes to disk, and the vote goes out.
+abbrev pub cast_vote : Vote → State → State
+cast_vote v s =
+  let h : History = record (s.now) { cast = s.now.cast ++ [ v ] } in
+  record s { now = h; disk = h; out = s.out ++ [ v ] }
+
+-- Do f for each element, from the first on.
+abbrev pub each : {A : Type 0} → (A → State → State) → List A → State → State
+each f [] s = s
+each f (x ∷ xs) s = each f xs (f x s)
+
+-- [R6] Finalize a slot: its block has a certificate, we voted for that very block, and nothing that
+-- we cast in the slot speaks against it.
+abbrev pub may_finalize : History → Block → Bool
+may_finalize h b =
+  is_certified h b && voted_for h b && not (its_over h b.slot) && not (spoiled h b.slot)
+
+abbrev pub try_final : Block → State → State
+try_final b s = cond (may_finalize s.now b) (cast_vote (finalize b.slot) s) s
+
+-- [R7] Notarize a block: no vote to notarize or to skip was cast in its slot, and the parent is
+-- right. In the first slot of a window, the parent is ready. In a later slot, the parent is of the
+-- slot just before, and we voted for that very parent.
+abbrev pub parent_fits : History → Block → Block → Bool
+parent_fits h b p =
+  cond (starts_window b.slot) (is_ready h b.slot p) (eqb (suc p.slot) b.slot && voted_for h p)
+
+abbrev pub may_notarize : History → Block → Block → Bool
+may_notarize h b p = not (voted h b.slot) && parent_fits h b p
+
+abbrev pub drop_pending : ℕ → State → State
+drop_pending k s = record s { pending = keep (λ (q : Held). not (eqb q.block.slot k)) s.pending }
+
+-- A block may have had its certificate before our vote, so a finalize vote may follow at once.
+abbrev pub try_notar : Held → State → State
+try_notar q s =
+  cond (may_notarize s.now q.block q.parent)
+    (try_final q.block (drop_pending q.block.slot (cast_vote (notarize q.block) s)))
+    s
+
+-- [R8] Look again at each waiting block, in order of slot.
+abbrev pub check_pending : State → State
+check_pending s = each try_notar s.pending s
+
+-- A waiting block goes behind those of its slot and of earlier slots.
+abbrev pub insert_held : Held → List Held → List Held
+insert_held q [] = [ q ]
+insert_held q (x ∷ xs) = cond (ltb q.block.slot x.block.slot) (q ∷ x ∷ xs) (x ∷ insert_held q xs)
+
+-- [R9] Skip what is left of a window: the slots from the root on in which we did not vote.
+abbrev pub try_skip : ℕ → State → State
+try_skip k s = cond (ltb k s.now.root || voted s.now k) s (cast_vote (skip k) s)
+
+abbrev pub skip_window : ℕ → State → State
+skip_window k s = each try_skip (window k) s
+
+-- Events --------------------------------------------------------------------------------------
+
+-- [R10] What is about the root or an earlier slot is ignored.
+abbrev pub after_root : ℕ → State → State → State
+after_root k s t = cond (leb k s.now.root) s t
+
+-- [R11] A block was executed.
+abbrev pub on_replayed : Block → Block → State → State
+on_replayed b p s =
+  cond (may_notarize s.now b p)
+    (check_pending (try_notar (held b p) s))
+    (cond (voted s.now b.slot) s (record s { pending = insert_held (held b p) s.pending }))
+
+-- [R12] A block got a notarization certificate.
+abbrev pub on_notarized : Block → State → State
+on_notarized b s =
+  try_final b (record s { now = record (s.now) { certified = s.now.certified ++ [ b ] } })
+
+-- [R13] A parent is ready. [D2] Any slot is taken, not only the first one of a window.
+abbrev pub on_parent_ready : ℕ → Block → State → State
+on_parent_ready k p s =
+  check_pending (record s { now = record (s.now) { ready = s.now.ready ++ [ ready_on k p ] } })
+
+-- [R14] A slot's time is over.
+abbrev pub on_timeout : ℕ → State → State
+on_timeout k s = cond (voted s.now k) s (skip_window k s)
+
+-- [R15, D3] No sign of the leader: skip at once, unless a piece of the block came in.
+abbrev pub on_leader_timeout : ℕ → State → State
+on_leader_timeout k s = cond (voted s.now k || has (eqb k) s.shreds) s (skip_window k s)
+
+-- [R16] A fallback vote for a block. [D4] Once for each block.
+abbrev pub on_safe_to_notar : Block → State → State
+on_safe_to_notar b s =
+  let t : State = skip_window b.slot s in
+  cond (its_over t.now b.slot || has (is_notar_fallback b) t.now.cast) t
+    (cast_vote (notar_fallback b) t)
+
+-- [R17] A fallback vote to skip. [D4] Once for each slot.
+abbrev pub on_safe_to_skip : ℕ → State → State
+on_safe_to_skip k s =
+  let t : State = skip_window k s in
+  cond (its_over t.now k || has (is_skip_fallback k) t.now.cast) t (cast_vote (skip_fallback k) t)
+
+-- [R18] Nothing is final for a while: send again the votes cast after the last final slot. These
+-- are old votes, so nothing is recorded. Agave gives them in no fixed order of slots.
+abbrev pub on_standstill : ℕ → State → State
+on_standstill k s =
+  cond (ltb k s.now.root) s (record s { out = keep (λ (v : Vote). ltb k (slot_of v)) s.now.cast })
+
+-- [R19] The root moves: forget what is before it. The disk is written at the next vote only.
+abbrev pub prune : ℕ → History → History
+prune r h = record {
+  root = r;
+  cast = keep (λ (v : Vote). leb r (slot_of v)) h.cast;
+  certified = keep (λ (b : Block). leb r b.slot) h.certified;
+  ready = keep (λ (e : Ready). leb r e.slot) h.ready }
+
+abbrev pub on_rooted : ℕ → State → State
+on_rooted r s = record s {
+  now = prune r s.now;
+  pending = keep (λ (q : Held). ltb r q.block.slot) s.pending;
+  shreds = keep (leb r) s.shreds }
+
+-- [R20] The program starts again: the history on disk is all that it knows.
+abbrev pub on_restart : State → State
+on_restart s = record s { now = s.disk; pending = []; shreds = [] }
+
+abbrev pub react : Event → State → State
+react (replayed b p) s = after_root b.slot s (on_replayed b p s)
+react (notarized b) s = after_root b.slot s (on_notarized b s)
+react (parent_ready k p) s = after_root k s (on_parent_ready k p s)
+react (timeout k) s = after_root k s (on_timeout k s)
+react (leader_timeout k) s = after_root k s (on_leader_timeout k s)
+react (first_shred k) s = after_root k s (record s { shreds = k ∷ s.shreds })
+react (safe_to_notar b) s = after_root b.slot s (on_safe_to_notar b s)
+react (safe_to_skip k) s = after_root k s (on_safe_to_skip k s)
+react (standstill k) s = on_standstill k s
+react (rooted r) s = after_root r s (on_rooted r s)
+react restart s = on_restart s
+
+-- The machine ---------------------------------------------------------------------------------
+
+-- [R21] The state before the first event. The genesis block (the last one before Alpenglow) counts
+-- as voted for and certified; its vote is never sent from here.
+abbrev pub start_history : Block → History
+start_history g = record { root = g.slot; cast = [ notarize g ]; certified = [ g ]; ready = [] }
+
+abbrev pub start : Block → State
+start g = record {
+  now = start_history g;
+  disk = start_history g;
+  pending = [];
+  shreds = [];
+  out = [] }
+
+-- One event in; the new state and the votes to send out, in the order in which they were cast.
+abbrev pub step : State → Event → State × List Vote
+step s e = let t : State = react e (record s { out = [] }) in (t, t.out)
+
+-- All the votes sent while the events go in, one after the other.
+abbrev pub sent : State → List Event → List Vote
+sent s [] = []
+sent s (e ∷ es) = (step s e).1 ++ sent (step s e).0 es

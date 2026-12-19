@@ -1,0 +1,345 @@
+-- Accepted by AnTT (anthropics/rattle 3237c149) on macOS, 19 December 2026. Not yet checked on x86-64
+-- Linux, the only system that AnTT's authors vouch for.
+--
+-- Every event keeps the guard.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.Bridge use le_prop
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use
+    List, Mem, Mem-prop, Subset, [], append-nil, append_assoc, eq-or-mem_of_mem-cons, mem-append,
+    mem-append_left, mem-cons_of_mem, mem-cons_self, not-mem-nil, ◌++◌, ◌∷◌
+from std.Path use refl, subst, ◌≡◌
+from votor.Spec use
+    Block, Event, Held, History, Ready, State, Vote, after_root, cast_vote, check_pending, drop_pending,
+    each, finalize, first_shred, has, held, insert_held, is_certified, is_finalize, is_notar_fallback,
+    is_notarize, is_skip_fallback, its_over, keep, leader_timeout, may_finalize, may_notarize,
+    notar_fallback, notarize, notarized, on_leader_timeout, on_notarized, on_parent_ready, on_replayed,
+    on_restart, on_rooted, on_safe_to_notar, on_safe_to_skip, on_timeout, opens,
+    parent_fits, parent_ready, react, ready_on, replayed, restart, rooted, safe_to_notar,
+    safe_to_skip, skip, skip_fallback, skip_window, slot_of, spoiled, spoils, standstill, timeout,
+    try_final, try_notar, try_skip, voted, voted_for, window
+from votor_proofs.Lists use has-false, has-true, has-witness, keep-mem, keep-passes, keep-sub
+from votor_proofs.Steps use Backing, Good, good-cast, has-sub
+from votor_proofs.Votes use
+    Friends, finalize-friends, is_finalize-eq, is_notarize-opens, notar_fallback-friends,
+    notarize-friends, opens-slot, skip-friends, skip_fallback-friends
+use std.Logic.Or
+
+-- In the middle of an event: `L` is what was cast before it, and the root stays at `r`.
+pub record Run (L : List Vote) (r : ℕ) (s : State) : Type 0 where
+  pub good : Good (L ++ s.out) s
+  pub root : s.now.root ≡ r
+
+-- Either way of a test, with what the test says.
+on-cond : (P : State → Type 0) (b : Bool) (x y : State)
+    → (b ≡ true → P x) → (b ≡ false → P y) → P (cond b x y)
+on-cond P true x y f g = f refl
+on-cond P false x y f g = g refl
+
+run-cast : (L : List Vote) (r : ℕ) (s : State) (v : Vote)
+    → Run L r s
+    → r ≤ slot_of v
+    → ((w : Vote) → Mem w s.now.cast → Friends v w)
+    → Backing v (L ++ s.out)
+    → Run L r (cast_vote v s)
+run-cast L r s v h le f c = record {
+  good = subst (λ l. Good l (cast_vote v s)) (append_assoc L s.out [ v ])
+    (good-cast (L ++ s.out) s v h.good (rw h.root le) f c);
+  root = h.root }
+
+run-each : {A : Type 0} (L : List Vote) (r : ℕ) (f : A → State → State) (xs : List A) (s : State)
+    → ((x : A) (t : State) → Mem x xs → Run L r t → Run L r (f x t))
+    → Run L r s
+    → Run L r (each f xs s)
+run-each L r f [] s h g = g
+run-each L r f (x ∷ xs) s h g =
+  run-each L r f xs (f x s) (λ y t m. h y t (mem-cons_of_mem x m)) (h x s mem-cons_self g)
+
+-- Finalize and notarize -----------------------------------------------------------------------
+
+may_finalize-says : (h : History) (b : Block)
+    → may_finalize h b ≡ true → (voted_for h b ≡ true) × (spoiled h b.slot ≡ false)
+may_finalize-says h b e =
+  split (is_certified h b) (voted_for h b) (its_over h b.slot) (spoiled h b.slot) e
+  where
+    split : (a c d f : Bool) → (a && c && not d && not f) ≡ true → (c ≡ true) × (f ≡ false)
+    split a c d f e = grind_qf
+
+run-final : (L : List Vote) (r : ℕ) (b : Block) (s : State)
+    → r ≤ b.slot → Run L r s → Run L r (try_final b s)
+run-final L r b s le h =
+  on-cond (Run L r) (may_finalize s.now b) (cast_vote (finalize b.slot) s) s
+    (λ e.
+      let q : (voted_for s.now b ≡ true) × (spoiled s.now b.slot ≡ false) = may_finalize-says s.now b e in
+      let w : (x : Vote) × Mem x s.now.cast × (is_notarize b x ≡ true) =
+        has-witness (is_notarize b) s.now.cast q.0 in
+      run-cast L r s (finalize b.slot) h le
+        (λ v m. finalize-friends b.slot v (has-false (spoils b.slot) s.now.cast v q.1 m))
+        (has-true (opens b.slot) (L ++ s.out) w.0 (h.good.kept w.0 w.1) (is_notarize-opens b w.0 w.2)))
+    (λ e. h)
+
+and-not : (a b : Bool) → (not a && b) ≡ true → a ≡ false
+and-not a b e = grind_qf
+
+-- Other waiting blocks, all from the root on.
+good-pending : (L : List Vote) (s : State) (ps : List Held)
+    → Good L s
+    → ((q : Held) → Mem q ps → s.now.root ≤ q.block.slot)
+    → Good L (record s { pending = ps })
+good-pending L s ps g w = record {
+  safe = g.safe; backed = g.backed; disk_backed = g.disk_backed; covers = g.covers; kept = g.kept;
+  disk_covers = g.disk_covers; disk_kept = g.disk_kept; waiting = w }
+
+run-drop : (L : List Vote) (r : ℕ) (k : ℕ) (s : State) → Run L r s → Run L r (drop_pending k s)
+run-drop L r k s h = record {
+  good = good-pending (L ++ s.out) s (keep (λ (q : Held). not (eqb q.block.slot k)) s.pending) h.good
+    (λ q m. h.good.waiting q (keep-sub (λ (x : Held). not (eqb x.block.slot k)) s.pending q m));
+  root = h.root }
+
+run-notar : (L : List Vote) (r : ℕ) (q : Held) (s : State)
+    → r ≤ q.block.slot → Run L r s → Run L r (try_notar q s)
+run-notar L r q s le h =
+  on-cond (Run L r) (may_notarize s.now q.block q.parent)
+    (try_final q.block (drop_pending q.block.slot (cast_vote (notarize q.block) s))) s
+    (λ e. run-final L r q.block (drop_pending q.block.slot (cast_vote (notarize q.block) s)) le
+      (run-drop L r q.block.slot (cast_vote (notarize q.block) s)
+        (run-cast L r s (notarize q.block) h le
+          (λ v m. notarize-friends q.block v
+            (has-false (opens q.block.slot) s.now.cast v
+              (and-not (voted s.now q.block.slot) (parent_fits s.now q.block q.parent) e) m))
+          tt)))
+    (λ e. h)
+
+run-check : (L : List Vote) (r : ℕ) (s : State) → Run L r s → Run L r (check_pending s)
+run-check L r s h =
+  run-each L r try_notar s.pending s
+    (λ q t m g. run-notar L r q t (rw (← h.root) (h.good.waiting q m)) g) h
+
+-- Skip ----------------------------------------------------------------------------------------
+
+or-says : (a b : Bool) → (a || b) ≡ false → (a ≡ false) × (b ≡ false)
+or-says a b e = grind_qf
+
+false-of : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
+false-of b h = grind_qf h
+
+-- No first vote in a slot, so no finalize vote either.
+unvoted : (L : List Vote) (r : ℕ) (s : State) (k : ℕ)
+    → Run L r s → r ≤ k → voted s.now k ≡ false
+    → (w : Vote) → Mem w s.now.cast → is_finalize k w ≡ false
+unvoted L r s k h le e w m = false-of (is_finalize k w) λ f.
+  let n : Mem (finalize k) (L ++ s.out) = rw (is_finalize-eq k w f) at (h.good.kept w m) in
+  let x : (v : Vote) × Mem v (L ++ s.out) × (opens k v ≡ true) =
+    has-witness (opens k) (L ++ s.out) (h.good.backed k (rw h.root le) n) in
+  let c : Mem x.0 s.now.cast =
+    h.good.covers x.0 x.1 (rw (h.root, opens-slot k x.0 x.2) le) in
+  let y : voted s.now k ≡ true = has-true (opens k) s.now.cast x.0 c x.2 in
+  absurd (grind_qf only (e, y))
+
+run-skip : (L : List Vote) (r : ℕ) (k : ℕ) (s : State) → Run L r s → Run L r (try_skip k s)
+run-skip L r k s h =
+  on-cond (Run L r) (ltb k s.now.root || voted s.now k) s (cast_vote (skip k) s)
+    (λ e. h)
+    (λ e.
+      let q : (ltb k s.now.root ≡ false) × (voted s.now k ≡ false) =
+        or-says (ltb k s.now.root) (voted s.now k) e in
+      let le : r ≤ k = rw (← h.root) grind in
+      run-cast L r s (skip k) h le
+        (λ v m. skip-friends k v (has-false (opens k) s.now.cast v q.1 m) (unvoted L r s k h le q.1 v m))
+        tt)
+
+run-window : (L : List Vote) (r : ℕ) (k : ℕ) (s : State) → Run L r s → Run L r (skip_window k s)
+run-window L r k s h = run-each L r try_skip (window k) s (λ j t m g. run-skip L r j t g) h
+
+-- Fallback votes ------------------------------------------------------------------------------
+
+run-notar_fallback : (L : List Vote) (r : ℕ) (b : Block) (s : State)
+    → r ≤ b.slot → Run L r s → Run L r (on_safe_to_notar b s)
+run-notar_fallback L r b s le h =
+  let t : State = skip_window b.slot s in
+  let g : Run L r t = run-window L r b.slot s h in
+  on-cond (Run L r) (its_over t.now b.slot || has (is_notar_fallback b) t.now.cast) t
+    (cast_vote (notar_fallback b) t)
+    (λ e. g)
+    (λ e. run-cast L r t (notar_fallback b) g le
+      (λ v m. notar_fallback-friends b v
+        (has-false (is_finalize b.slot) t.now.cast v
+          (or-says (its_over t.now b.slot) (has (is_notar_fallback b) t.now.cast) e).0 m))
+      tt)
+
+run-skip_fallback : (L : List Vote) (r : ℕ) (k : ℕ) (s : State)
+    → r ≤ k → Run L r s → Run L r (on_safe_to_skip k s)
+run-skip_fallback L r k s le h =
+  let t : State = skip_window k s in
+  let g : Run L r t = run-window L r k s h in
+  on-cond (Run L r) (its_over t.now k || has (is_skip_fallback k) t.now.cast) t
+    (cast_vote (skip_fallback k) t)
+    (λ e. g)
+    (λ e. run-cast L r t (skip_fallback k) g le
+      (λ v m. skip_fallback-friends k v
+        (has-false (is_finalize k) t.now.cast v
+          (or-says (its_over t.now k) (has (is_skip_fallback k) t.now.cast) e).0 m))
+      tt)
+
+-- One event -----------------------------------------------------------------------------------
+
+insert-from : (r : ℕ) (p : Held) (xs : List Held)
+    → r ≤ p.block.slot
+    → ((q : Held) → Mem q xs → r ≤ q.block.slot)
+    → (q : Held) → Mem q (insert_held p xs) → r ≤ q.block.slot
+insert-from r p [] lp h q m =
+  Or.elim le_prop (eq-or-mem_of_mem-cons m) (λ e. rw e lp) (λ n. h q n)
+insert-from r p (x ∷ xs) lp h q m =
+  go (insert-from r p xs lp (λ y n. h y (mem-cons_of_mem x n)) q) (ltb p.block.slot x.block.slot) m
+  where
+    go : (Mem q (insert_held p xs) → r ≤ q.block.slot) → (b : Bool)
+        → Mem q (cond b (p ∷ x ∷ xs) (x ∷ insert_held p xs)) → r ≤ q.block.slot
+    go rec true n = Or.elim le_prop (eq-or-mem_of_mem-cons n) (λ e. rw e lp) (λ o. h q o)
+    go rec false n =
+      Or.elim le_prop (eq-or-mem_of_mem-cons n) (λ e. rw e (h x mem-cons_self)) (λ o. rec o)
+
+run-replayed : (L : List Vote) (r : ℕ) (b p : Block) (s : State)
+    → r ≤ b.slot → Run L r s → Run L r (on_replayed b p s)
+run-replayed L r b p s le h =
+  on-cond (Run L r) (may_notarize s.now b p) (check_pending (try_notar (held b p) s))
+    (cond (voted s.now b.slot) s (record s { pending = insert_held (held b p) s.pending }))
+    (λ e. run-check L r (try_notar (held b p) s) (run-notar L r (held b p) s le h))
+    (λ e. on-cond (Run L r) (voted s.now b.slot) s
+      (record s { pending = insert_held (held b p) s.pending })
+      (λ f. h)
+      (λ f. record {
+        good = good-pending (L ++ s.out) s (insert_held (held b p) s.pending) h.good
+          (insert-from s.now.root (held b p) s.pending (rw h.root le) h.good.waiting);
+        root = h.root }))
+
+-- What is known of certificates and parents is not part of the guard.
+run-known : (L : List Vote) (r : ℕ) (s : State) (c : List Block) (d : List Ready)
+    → Run L r s
+    → Run L r (record s { now = record (s.now) { certified = c; ready = d } })
+run-known L r s c d h = record {
+  good = record {
+    safe = h.good.safe; backed = h.good.backed; disk_backed = h.good.disk_backed; covers = h.good.covers; kept = h.good.kept;
+    disk_covers = h.good.disk_covers; disk_kept = h.good.disk_kept; waiting = h.good.waiting };
+  root = h.root }
+
+run-shred : (L : List Vote) (r : ℕ) (s : State) (xs : List ℕ)
+    → Run L r s → Run L r (record s { shreds = xs })
+run-shred L r s xs h = record {
+  good = record {
+    safe = h.good.safe; backed = h.good.backed; disk_backed = h.good.disk_backed; covers = h.good.covers; kept = h.good.kept;
+    disk_covers = h.good.disk_covers; disk_kept = h.good.disk_kept; waiting = h.good.waiting };
+  root = h.root }
+
+good-rooted : (L : List Vote) (r : ℕ) (s : State)
+    → s.now.root < r → Good L s → Good L (on_rooted r s)
+good-rooted L r s lt g = record {
+  safe = g.safe;
+  backed = λ k le m. g.backed k omega m;
+  disk_backed = g.disk_backed;
+  covers = λ v m le. keep-mem (λ (w : Vote). leb r (slot_of w)) s.now.cast v (g.covers v m omega) grind;
+  kept = λ v m. g.kept v (keep-sub (λ (w : Vote). leb r (slot_of w)) s.now.cast v m);
+  disk_covers = g.disk_covers;
+  disk_kept = g.disk_kept;
+  waiting = λ q m.
+    let e : ltb r q.block.slot ≡ true = keep-passes (λ (x : Held). ltb r x.block.slot) s.pending q m in
+    grind }
+
+-- After a restart, the history is the one on disk, and it holds all that it has to.
+good-restart : (L : List Vote) (s : State) → Good L s → Good L (on_restart s)
+good-restart L s g = record {
+  safe = g.safe; backed = g.disk_backed; disk_backed = g.disk_backed; covers = g.disk_covers; kept = g.disk_kept;
+  disk_covers = g.disk_covers; disk_kept = g.disk_kept; waiting = λ q m. absurd (not-mem-nil m) }
+
+-- `Good` asks only which votes are in the list.
+good-more : (L M : List Vote) (s : State) → Subset M L → Good L s → Good (L ++ M) s
+good-more L M s h g = record {
+  safe = λ v w m n. g.safe v w (back v m) (back w n);
+  backed = λ k le m.
+    has-sub (opens k) L (L ++ M) (λ a. mem-append_left M) (g.backed k le (back (finalize k) m));
+  disk_backed = λ k le m.
+    has-sub (opens k) L (L ++ M) (λ a. mem-append_left M) (g.disk_backed k le (back (finalize k) m));
+  covers = λ v m le. g.covers v (back v m) le;
+  kept = λ v m. mem-append_left M (g.kept v m);
+  disk_covers = λ v m le. g.disk_covers v (back v m) le;
+  disk_kept = λ v m. mem-append_left M (g.disk_kept v m);
+  waiting = g.waiting }
+  where
+    back : (v : Vote) → Mem v (L ++ M) → Mem v L
+    back v m = Or.elim Mem-prop (mem-append.0 m) (λ n. n) (λ n. h v n)
+
+-- The state before the event, with no vote out yet.
+abbrev clear : State → State
+clear s = record s { out = [] }
+
+good-clear : (L : List Vote) (s : State) → Good L s → Good L (clear s)
+good-clear L s g = record {
+  safe = g.safe; backed = g.backed; disk_backed = g.disk_backed; covers = g.covers; kept = g.kept;
+  disk_covers = g.disk_covers; disk_kept = g.disk_kept; waiting = g.waiting }
+
+run-clear : (L : List Vote) (s : State) → Good L s → Run L s.now.root (clear s)
+run-clear L s g = record { good = rw append-nil (good-clear L s g); root = refl }
+
+-- What an event leaves behind.
+abbrev Done : List Vote → State → Type 0
+Done L s = Good (L ++ s.out) s
+
+-- An event about slot `k`: it counts only after the root.
+done-after : (L : List Vote) (s : State) (k : ℕ) (t : State)
+    → Good L s
+    → (s.now.root ≤ k → Run L s.now.root (clear s) → Run L s.now.root t)
+    → Done L (after_root k (clear s) t)
+done-after L s k t g f =
+  on-cond (Done L) (leb k s.now.root) (clear s) t
+    (λ e. (run-clear L s g).good)
+    (λ e. (f grind (run-clear L s g)).good)
+
+pub good-react : (L : List Vote) (s : State) (e : Event)
+    → Good L s → Good (L ++ (react e (record s { out = [] })).out) (react e (record s { out = [] }))
+good-react L s (replayed b p) g =
+  done-after L s b.slot (on_replayed b p (clear s)) g λ le h. run-replayed L s.now.root b p (clear s) le h
+good-react L s (notarized b) g =
+  done-after L s b.slot (on_notarized b (clear s)) g λ le h.
+    run-final L s.now.root b
+      (record (clear s) { now = record (s.now) { certified = s.now.certified ++ [ b ] } }) le
+      (run-known L s.now.root (clear s) (s.now.certified ++ [ b ]) s.now.ready h)
+good-react L s (parent_ready k p) g =
+  done-after L s k (on_parent_ready k p (clear s)) g λ le h.
+    run-check L s.now.root
+      (record (clear s) { now = record (s.now) { ready = s.now.ready ++ [ ready_on k p ] } })
+      (run-known L s.now.root (clear s) s.now.certified (s.now.ready ++ [ ready_on k p ]) h)
+good-react L s (timeout k) g =
+  done-after L s k (on_timeout k (clear s)) g λ le h.
+    on-cond (Run L s.now.root) (voted s.now k) (clear s) (skip_window k (clear s))
+      (λ e. h) (λ e. run-window L s.now.root k (clear s) h)
+good-react L s (leader_timeout k) g =
+  done-after L s k (on_leader_timeout k (clear s)) g λ le h.
+    on-cond (Run L s.now.root) (voted s.now k || has (eqb k) s.shreds) (clear s) (skip_window k (clear s))
+      (λ e. h) (λ e. run-window L s.now.root k (clear s) h)
+good-react L s (first_shred k) g =
+  done-after L s k (record (clear s) { shreds = k ∷ s.shreds }) g λ le h.
+    run-shred L s.now.root (clear s) (k ∷ s.shreds) h
+good-react L s (safe_to_notar b) g =
+  done-after L s b.slot (on_safe_to_notar b (clear s)) g λ le h.
+    run-notar_fallback L s.now.root b (clear s) le h
+good-react L s (safe_to_skip k) g =
+  done-after L s k (on_safe_to_skip k (clear s)) g λ le h.
+    run-skip_fallback L s.now.root k (clear s) le h
+good-react L s (standstill k) g =
+  on-cond (Done L) (ltb k s.now.root) (clear s) (record (clear s) { out = again })
+    (λ e. (run-clear L s g).good)
+    (λ e. good-out (good-more L again s
+      (λ v m. g.kept v (keep-sub (λ (w : Vote). ltb k (slot_of w)) s.now.cast v m)) g))
+  where
+    again : List Vote
+    again = keep (λ (v : Vote). ltb k (slot_of v)) s.now.cast
+    good-out : Good (L ++ again) s → Good (L ++ again) (record s { out = again })
+    good-out h = record {
+      safe = h.safe; backed = h.backed; disk_backed = h.disk_backed; covers = h.covers; kept = h.kept;
+      disk_covers = h.disk_covers; disk_kept = h.disk_kept; waiting = h.waiting }
+good-react L s (rooted r) g =
+  on-cond (Done L) (leb r s.now.root) (clear s) (on_rooted r (clear s))
+    (λ e. (run-clear L s g).good)
+    (λ e. good-rooted (L ++ []) r (clear s) grind (run-clear L s g).good)
+good-react L s restart g = good-restart (L ++ []) (clear s) (run-clear L s g).good

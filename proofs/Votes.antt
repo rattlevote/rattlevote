@@ -1,0 +1,94 @@
+-- Accepted by AnTT (anthropics/rattle 3237c149) on macOS, 19 December 2026. Not yet checked on x86-64
+-- Linux, the only system that AnTT's authors vouch for.
+--
+-- Which votes contradict each other, and what each test of the spec rules out.
+
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.List use List, Mem
+from std.Path use ◌≡◌
+from votor.Spec use
+    Block, Vote, finalize, is_finalize, is_notarize, notar_fallback, notarize, opens, same, skip,
+    skip_fallback, slot_of, spoils
+
+-- The first vote forbids the second one. Each pair is held in one order, so a list without
+-- contradictions is one where no vote forbids any other, whichever comes first.
+abbrev pub forbids : Vote → Vote → Bool
+forbids (notarize a) (notarize b) = eqb a.slot b.slot && not (same a b)
+forbids (notarize a) (skip k) = eqb a.slot k
+forbids (finalize k) (skip j) = eqb k j
+forbids (finalize k) (notar_fallback b) = eqb k b.slot
+forbids (finalize k) (skip_fallback j) = eqb k j
+forbids _ _ = false
+
+abbrev pub Safe : List Vote → Type 0
+Safe l = (v w : Vote) → Mem v l → Mem w l → forbids v w ≡ false
+
+-- Neither of the two forbids the other.
+abbrev pub Friends : Vote → Vote → Type 0
+Friends v w = (forbids v w ≡ false) × (forbids w v ≡ false)
+
+pub alone : (v : Vote) → forbids v v ≡ false
+alone (notarize a) = grind_qf
+alone (skip k) = grind_qf
+alone (finalize k) = grind_qf
+alone (notar_fallback a) = grind_qf
+alone (skip_fallback k) = grind_qf
+
+pub notarize-friends : (b : Block) (w : Vote) → opens b.slot w ≡ false → Friends (notarize b) w
+notarize-friends b (notarize a) e = grind_qf
+notarize-friends b (skip k) e = grind_qf
+notarize-friends b (finalize k) e = grind_qf
+notarize-friends b (notar_fallback a) e = grind_qf
+notarize-friends b (skip_fallback k) e = grind_qf
+
+pub skip-friends :
+    (k : ℕ) (w : Vote) → opens k w ≡ false → is_finalize k w ≡ false → Friends (skip k) w
+skip-friends k (notarize a) e f = grind_qf
+skip-friends k (skip j) e f = grind_qf
+skip-friends k (finalize j) e f = grind_qf
+skip-friends k (notar_fallback a) e f = grind_qf
+skip-friends k (skip_fallback j) e f = grind_qf
+
+pub finalize-friends : (k : ℕ) (w : Vote) → spoils k w ≡ false → Friends (finalize k) w
+finalize-friends k (notarize a) e = grind_qf
+finalize-friends k (skip j) e = grind_qf
+finalize-friends k (finalize j) e = grind_qf
+finalize-friends k (notar_fallback a) e = grind_qf
+finalize-friends k (skip_fallback j) e = grind_qf
+
+pub notar_fallback-friends :
+    (b : Block) (w : Vote) → is_finalize b.slot w ≡ false → Friends (notar_fallback b) w
+notar_fallback-friends b (notarize a) e = grind_qf
+notar_fallback-friends b (skip j) e = grind_qf
+notar_fallback-friends b (finalize j) e = grind_qf
+notar_fallback-friends b (notar_fallback a) e = grind_qf
+notar_fallback-friends b (skip_fallback j) e = grind_qf
+
+pub skip_fallback-friends :
+    (k : ℕ) (w : Vote) → is_finalize k w ≡ false → Friends (skip_fallback k) w
+skip_fallback-friends k (notarize a) e = grind_qf
+skip_fallback-friends k (skip j) e = grind_qf
+skip_fallback-friends k (finalize j) e = grind_qf
+skip_fallback-friends k (notar_fallback a) e = grind_qf
+skip_fallback-friends k (skip_fallback j) e = grind_qf
+
+-- Votes of two slots never forbid each other.
+pub apart : (v w : Vote) → eqb (slot_of v) (slot_of w) ≡ false → Friends v w
+apart v w e = grind_qf
+
+pub opens-slot : (k : ℕ) (w : Vote) → opens k w ≡ true → slot_of w ≡ k
+opens-slot k w e = grind_qf
+
+pub is_notarize-opens : (b : Block) (w : Vote) → is_notarize b w ≡ true → opens b.slot w ≡ true
+is_notarize-opens b w e = grind_qf
+
+pub same-eq : (a b : Block) → same a b ≡ true → a ≡ b
+same-eq a b e = grind_qf
+
+pub is_finalize-eq : (k : ℕ) (w : Vote) → is_finalize k w ≡ true → w ≡ finalize k
+is_finalize-eq k w e = grind_qf
+
+pub is_finalize-self : (k : ℕ) → is_finalize k (finalize k) ≡ true
+is_finalize-self k = grind_qf

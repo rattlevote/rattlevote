@@ -1,0 +1,203 @@
+-- Accepted by AnTT (anthropics/rattle 3237c149) on macOS, 19 December 2026. Not yet checked on x86-64
+-- Linux, the only system that AnTT's authors vouch for.
+--
+-- The promises of the guard hold through crashes, power cuts and lost records.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond, false, true, true≢false
+from std.List use
+    List, Mem, Mem-prop, Subset, [], append-nil, append_assoc, mem-append, mem-append_left,
+    mem-append_right, not-mem-nil, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌≡◌
+from votor.Crash use
+    Act, Box, Careful, CrashSafe, SameVotes, act, blank, boot, crash, event, fresh_box, lost, on_event, on_sync,
+    power_cut, resume, said, survivor, sync, synced_each, think, woken
+from votor.Spec use
+    Block, Event, History, State, Vote, finalize, notarize, restart, sent, slot_of, start, start_history
+from votor_proofs.Events use good-react
+from votor_proofs.Guard use finalize-alone, good-start, notarize-or-skip, one-notarize
+from votor_proofs.Steps use Good
+from votor_proofs.Votes use Safe
+use std.Logic.Or
+
+-- A record that a validator which sent the votes of `L` may wake up with. It may know of more votes,
+-- those that were written down and never sent.
+abbrev Fine : List Vote → History → Type 0
+Fine L h = (M : List Vote) × Subset L M × Good M (woken h)
+
+-- Each element of a list has the property.
+abbrev All : (History → Type 0) → List History → Type 0
+All P [] = Unit
+All P (x ∷ xs) = P x × All P xs
+
+all-snoc : (P : History → Type 0) (xs : List History) (x : History)
+    → All P xs → P x → All P (xs ++ [ x ])
+all-snoc P [] x a p = (p, tt)
+all-snoc P (y ∷ ys) x a p = (a.0, all-snoc P ys x a.1 p)
+
+survivor-has : (P : History → Type 0) (n : ℕ) (h : History) (xs : List History)
+    → P h → All P xs → P (survivor n h xs)
+survivor-has P n h [] p a = p
+survivor-has P zero h (x ∷ xs) p a = p
+survivor-has P (suc n) h (x ∷ xs) p a = survivor-has P n x xs a.0 a.1
+
+record Awake (L : List Vote) (b : Box) : Type 0 where
+  known : List Vote
+  sent_known : Subset L known
+  waiting_known : Subset b.waiting known
+  good : Good known b.mind
+  sure : Fine L b.synced
+  maybe : All (Fine L) b.unsure
+
+record Sound (L : List Vote) (b : Box) : Type 0 where
+  safe : Safe L
+  awake : b.silent ≡ false → Awake L b
+
+on-cond : (P : Box → Type 0) (c : Bool) (x y : Box)
+    → (c ≡ true → P x) → (c ≡ false → P y) → P (cond c x y)
+on-cond P true x y f g = f refl
+on-cond P false x y f g = g refl
+
+-- What the program would find on disk is fine, if all that it wrote is there.
+good-disk : (M : List Vote) (s : State) → Good M s → Good M (woken s.disk)
+good-disk M s g = record {
+  safe = g.safe; backed = g.disk_backed; covers = g.disk_covers; kept = g.disk_kept;
+  disk_backed = g.disk_backed; disk_covers = g.disk_covers; disk_kept = g.disk_kept;
+  waiting = λ q m. absurd (not-mem-nil m) }
+
+sub-both : {A : Type 0} (xs ys zs : List A) → Subset xs zs → Subset ys zs → Subset (xs ++ ys) zs
+sub-both xs ys zs f g a m = Or.elim Mem-prop (mem-append.0 m) (f a) (g a)
+
+awake-event : (L : List Vote) (e : Event) (b : Box) → Awake L b → Awake L (on_event e b)
+awake-event L e b w =
+  let t : State = think e b.mind in
+  let M : List Vote = w.known ++ t.out in
+  let g : Good M t = good-react w.known b.mind e w.good in
+  let s : Subset L M = λ a m. mem-append_left t.out (w.sent_known a m) in
+  record {
+    known = M;
+    sent_known = s;
+    waiting_known = sub-both b.waiting t.out M
+      (λ a m. mem-append_left t.out (w.waiting_known a m))
+      (λ a m. mem-append_right w.known m);
+    good = g;
+    sure = w.sure;
+    maybe = all-snoc (Fine L) b.unsure t.disk w.maybe (M, s, good-disk M t g) }
+
+-- The votes decided on are dropped: the program that knew of them is gone.
+awake-drop : (L : List Vote) (b : Box) → Awake L b → Awake L (record b { waiting = [] })
+awake-drop L b w = record {
+  known = w.known; sent_known = w.sent_known; waiting_known = λ a m. absurd (not-mem-nil m);
+  good = w.good; sure = w.sure; maybe = w.maybe }
+
+awake-boot : (L : List Vote) (h : History) → Fine L h → Awake L (boot h)
+awake-boot L h f = record {
+  known = f.0; sent_known = f.1; waiting_known = λ a m. absurd (not-mem-nil m);
+  good = f.2; sure = f; maybe = tt }
+
+awake-sync : (L : List Vote) (b : Box) → Awake L b → Awake (L ++ b.waiting) (on_sync b)
+awake-sync L b w =
+  let s : Subset (L ++ b.waiting) w.known = sub-both L b.waiting w.known w.sent_known w.waiting_known in
+  record {
+    known = w.known; sent_known = s; waiting_known = λ a m. absurd (not-mem-nil m);
+    good = w.good; sure = (w.known, s, good-disk w.known b.mind w.good); maybe = tt }
+
+safe-sync : (L : List Vote) (b : Box) → Awake L b → Safe (L ++ b.waiting)
+safe-sync L b w x y m n =
+  let s : Subset (L ++ b.waiting) w.known = sub-both L b.waiting w.known w.sent_known w.waiting_known in
+  w.good.safe x y (s x m) (s y n)
+
+-- Nothing that was sent is of slot k or later, so an empty record from k on hides nothing.
+fine-blank : (L : List Vote) (k : ℕ)
+    → Safe L → ((v : Vote) → Mem v L → slot_of v < k) → Fine L (blank k)
+fine-blank L k h f = (L, (λ a m. m), record {
+  safe = h;
+  backed = λ j le m. absurd (late (finalize j) m le);
+  covers = λ v m le. absurd (late v m le);
+  kept = λ v m. absurd (not-mem-nil m);
+  disk_backed = λ j le m. absurd (late (finalize j) m le);
+  disk_covers = λ v m le. absurd (late v m le);
+  disk_kept = λ v m. absurd (not-mem-nil m);
+  waiting = λ q m. absurd (not-mem-nil m) })
+  where
+    late : (v : Vote) → Mem v L → k ≤ slot_of v → ⊥
+    late v m le = let lt : slot_of v < k = f v m in omega
+
+-- One act ---------------------------------------------------------------------------------------
+
+sound : (L : List Vote) (b : Box) → Safe L → Awake L b → Sound L b
+sound L b s w = record { safe = s; awake = λ e. w }
+
+-- An act that a silent validator ignores.
+sound-unless : (L : List Vote) (b c : Box)
+    → Sound L b → (Awake L b → Awake L c) → Sound L (cond b.silent b c)
+sound-unless L b c s f =
+  on-cond (Sound L) b.silent b c (λ e. s) (λ e. sound L c s.safe (f (s.awake e)))
+
+sound-sync : (L : List Vote) (b : Box)
+    → Sound L b → Sound (L ++ (act b sync).1) (act b sync).0
+sound-sync L b s = go b.silent refl
+  where
+    go : (c : Bool) → b.silent ≡ c → Sound (L ++ cond c [] b.waiting) (cond c b (on_sync b))
+    go true e = subst (λ l. Sound l b) (sym (append-nil L)) s
+    go false e = sound (L ++ b.waiting) (on_sync b) (safe-sync L b (s.awake e)) (awake-sync L b (s.awake e))
+
+sound-lost : (L : List Vote) (b : Box) → Sound L b → Sound L (record b { silent = true })
+sound-lost L b s = record { safe = s.safe; awake = λ e. absurd (true≢false e) }
+
+sound-resume : (L : List Vote) (b : Box) (k : ℕ)
+    → Sound L b → ((v : Vote) → Mem v L → slot_of v < k) → Sound L (cond b.silent (boot (blank k)) b)
+sound-resume L b k s f =
+  on-cond (Sound L) b.silent (boot (blank k)) b
+    (λ e. sound L (boot (blank k)) s.safe (awake-boot L (blank k) (fine-blank L k s.safe f)))
+    (λ e. s)
+
+safe-said : (L : List Vote) (b : Box) (xs : List Act)
+    → Sound L b → Careful L b xs → Safe (L ++ said b xs)
+safe-said L b [] s c = rw append-nil s.safe
+safe-said L b (event e ∷ xs) s c =
+  safe-said L (act b (event e)).0 xs (sound-unless L b (on_event e b) s (awake-event L e b)) c
+safe-said L b (sync ∷ xs) s c =
+  subst Safe (append_assoc L (act b sync).1 (said (act b sync).0 xs))
+    (safe-said (L ++ (act b sync).1) (act b sync).0 xs (sound-sync L b s) c)
+safe-said L b (crash ∷ xs) s c =
+  safe-said L (act b crash).0 xs
+    (sound-unless L b (record (on_event restart b) { waiting = [] }) s
+      (λ w. awake-drop L (on_event restart b) (awake-event L restart b w)))
+    c
+safe-said L b (power_cut n ∷ xs) s c =
+  safe-said L (act b (power_cut n)).0 xs
+    (sound-unless L b (boot (survivor n b.synced b.unsure)) s
+      (λ w. awake-boot L (survivor n b.synced b.unsure)
+        (survivor-has (Fine L) n b.synced b.unsure w.sure w.maybe)))
+    c
+safe-said L b (lost ∷ xs) s c = safe-said L (act b lost).0 xs (sound-lost L b s) c
+safe-said L b (resume k ∷ xs) s c =
+  safe-said L (act b (resume k)).0 xs (sound-resume L b k s c.0) c.1
+
+-- The theorem ---------------------------------------------------------------------------------
+
+sound-start : (g : Block) → Sound [] (fresh_box g)
+sound-start g =
+  sound [] (fresh_box g) (λ v w m n. absurd (not-mem-nil m))
+    (awake-boot [] (start_history g)
+      ([ notarize g ], (λ a m. absurd (not-mem-nil m)), good-start g))
+
+pub crash-safe : CrashSafe
+crash-safe g xs c =
+  let s : Safe (said (fresh_box g) xs) = safe-said [] (fresh_box g) xs (sound-start g) c in
+  let l : List Vote = said (fresh_box g) xs in
+  (one-notarize l s, notarize-or-skip l s, finalize-alone l s)
+
+-- With a sync after each event, nothing waits and nothing is unsure.
+abbrev calm : State → History → Box
+calm s h = record { mind = s; synced = h; unsure = []; waiting = []; silent = false }
+
+same-from : (s : State) (h : History) (es : List Event)
+    → said (calm s h) (synced_each es) ≡ sent s es
+same-from s h [] = refl
+same-from s h (e ∷ es) =
+  ap (λ (l : List Vote). (think e s).out ++ l) (same-from (think e s) (think e s).disk es)
+
+pub same-votes : SameVotes
+same-votes g es = same-from (start g) (start_history g) es

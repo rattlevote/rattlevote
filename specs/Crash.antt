@@ -1,0 +1,131 @@
+-- Accepted by AnTT (anthropics/rattle 3237c149) on macOS, 19 December 2026. Not yet checked on x86-64
+-- Linux, the only system that AnTT's authors vouch for.
+--
+-- The same voting rules on a machine whose power can fail.
+--
+-- specs/Spec.antt takes the disk at its word: what was written is there after a restart. A real disk
+-- gives no such promise until it is told to sync: after a power cut it may hold any of the records
+-- written since the last sync, or none that can be read. Here the votes of an event wait until
+-- the disk is sure to hold their record, and only then go out.
+--
+-- What is assumed of the machine around it: a record is written whole or not at all (the program
+-- gives each one a checksum, and drops one that fails it), and a sync that reports success is true.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, Mem, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+from votor.Guard use FinalizeAlone, NotarizeOrSkip, OneNotarize
+from votor.Spec use Block, Event, History, State, Vote, react, restart, sent, slot_of, start, start_history
+
+pub record Box : Type 0 where
+  -- what the program knows
+  pub mind : State
+  -- the record that the disk is sure to hold
+  pub synced : History
+  -- the records written since, oldest first: a power cut may leave any of them
+  pub unsure : List History
+  -- votes decided on, not sent yet
+  pub waiting : List Vote
+  -- no record could be read: say nothing
+  pub silent : Bool
+
+pub data Act : Type 0 where
+  -- something happened that the voting rules look at
+  event : Event → Act
+  -- the disk reports that all that was written is safe
+  sync : Act
+  -- the program died and starts again; the machine stayed up, so all that was written is there
+  crash : Act
+  -- the power failed; of the records written since the last sync, the disk holds the n-th (0: none)
+  power_cut : ℕ → Act
+  -- the record is gone, or cannot be read
+  lost : Act
+  -- whoever runs the validator lets it vote again, from this slot on
+  resume : ℕ → Act
+
+-- A program that starts with this record.
+abbrev pub woken : History → State
+woken h = record { now = h; disk = h; pending = []; shreds = []; out = [] }
+
+abbrev pub boot : History → Box
+boot h = record { mind = woken h; synced = h; unsure = []; waiting = []; silent = false }
+
+-- A record that knows of no vote, and forbids every slot before k.
+abbrev pub blank : ℕ → History
+blank k = record { root = k; cast = []; certified = []; ready = [] }
+
+abbrev pub survivor : ℕ → History → List History → History
+survivor n h [] = h
+survivor zero h (x ∷ xs) = h
+survivor (suc n) h (x ∷ xs) = survivor n x xs
+
+abbrev pub think : Event → State → State
+think e s = react e (record s { out = [] })
+
+abbrev pub on_event : Event → Box → Box
+on_event e b =
+  let t : State = think e b.mind in
+  record b { mind = t; unsure = b.unsure ++ [ t.disk ]; waiting = b.waiting ++ t.out }
+
+abbrev pub on_sync : Box → Box
+on_sync b = record b { synced = b.mind.disk; unsure = []; waiting = [] }
+
+-- What one act leaves behind, and the votes that go out to the network.
+abbrev pub act : Box → Act → Box × List Vote
+act b (event e) = (cond b.silent b (on_event e b), [])
+act b sync = (cond b.silent b (on_sync b), cond b.silent [] b.waiting)
+act b crash = (cond b.silent b (record (on_event restart b) { waiting = [] }), [])
+act b (power_cut n) = (cond b.silent b (boot (survivor n b.synced b.unsure)), [])
+act b lost = (record b { silent = true }, [])
+act b (resume k) = (cond b.silent (boot (blank k)) b, [])
+
+abbrev pub said : Box → List Act → List Vote
+said b [] = []
+said b (a ∷ xs) = (act b a).1 ++ said (act b a).0 xs
+
+-- The one duty of whoever resumes a validator that lost its record: to name a slot later than every
+-- slot it ever sent a vote in. `before` is what was sent so far.
+abbrev pub Careful : List Vote → Box → List Act → Type 0
+Careful before b [] = Unit
+Careful before b (event e ∷ xs) = Careful before (act b (event e)).0 xs
+Careful before b (sync ∷ xs) = Careful (before ++ (act b sync).1) (act b sync).0 xs
+Careful before b (crash ∷ xs) = Careful before (act b crash).0 xs
+Careful before b (power_cut n ∷ xs) = Careful before (act b (power_cut n)).0 xs
+Careful before b (lost ∷ xs) = Careful before (act b lost).0 xs
+Careful before b (resume k ∷ xs) =
+  ((v : Vote) → Mem v before → slot_of v < k) × Careful before (act b (resume k)).0 xs
+
+abbrev pub fresh_box : Block → Box
+fresh_box g = boot (start_history g)
+
+-- The promises of specs/Guard.antt, for every run with crashes, power cuts and lost records.
+abbrev pub CrashSafe : Type 0
+CrashSafe =
+  (g : Block) (xs : List Act)
+  → Careful [] (fresh_box g) xs
+  → OneNotarize (said (fresh_box g) xs)
+    × NotarizeOrSkip (said (fresh_box g) xs)
+    × FinalizeAlone (said (fresh_box g) xs)
+
+-- For comparison: the same machine, sending each vote before the disk is sure to hold it.
+abbrev pub act_eager : Box → Act → Box × List Vote
+act_eager b (event e) = (cond b.silent b (on_event e b), cond b.silent [] (think e b.mind).out)
+act_eager b sync = (cond b.silent b (on_sync b), [])
+act_eager b crash = act b crash
+act_eager b (power_cut n) = act b (power_cut n)
+act_eager b lost = act b lost
+act_eager b (resume k) = act b (resume k)
+
+abbrev pub said_eager : Box → List Act → List Vote
+said_eager b [] = []
+said_eager b (a ∷ xs) = (act_eager b a).1 ++ said_eager (act_eager b a).0 xs
+
+-- Waiting for the disk changes no decision: with a sync after each event, the votes are those of
+-- specs/Spec.antt, in the same order.
+abbrev pub synced_each : List Event → List Act
+synced_each [] = []
+synced_each (e ∷ es) = event e ∷ sync ∷ synced_each es
+
+abbrev pub SameVotes : Type 0
+SameVotes = (g : Block) (es : List Event) → said (fresh_box g) (synced_each es) ≡ sent (start g) es

@@ -1,0 +1,88 @@
+-- Accepted by AnTT (anthropics/rattle 3237c149) on macOS, 19 December 2026. Not yet checked on x86-64
+-- Linux, the only system that AnTT's authors vouch for.
+--
+-- What the spec's `has` and `keep` say of the elements of a list.
+
+from std.Bool use Bool, Bool-set, cond, false, true, ◌||◌
+from std.List use
+    List, Mem, Mem-prop, [], eq-or-mem_of_mem-cons, mem-cons_of_mem, mem-cons_self, not-mem-nil,
+    ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+from votor.Spec use has, keep
+use std.Logic.Or
+
+or-false : (a b : Bool) → (a || b) ≡ false → (a ≡ false) × (b ≡ false)
+or-false a b e = grind_qf
+
+or-true-left : (a b : Bool) → a ≡ true → (a || b) ≡ true
+or-true-left a b e = grind_qf
+
+or-true-right : (a b : Bool) → b ≡ true → (a || b) ≡ true
+or-true-right a b e = grind_qf
+
+-- No element passes a test that `has` answers with false.
+pub has-false :
+    {A : Type 0} (f : A → Bool) (xs : List A) (x : A) → has f xs ≡ false → Mem x xs → f x ≡ false
+has-false f [] x e m = absurd (not-mem-nil m)
+has-false f (y ∷ ys) x e m =
+  Or.elim (Bool-set (f x) false) (eq-or-mem_of_mem-cons m)
+    (λ p. rw p (or-false (f y) (has f ys) e).0)
+    (λ n. has-false f ys x (or-false (f y) (has f ys) e).1 n)
+
+pub has-true :
+    {A : Type 0} (f : A → Bool) (xs : List A) (x : A) → Mem x xs → f x ≡ true → has f xs ≡ true
+has-true f [] x m e = absurd (not-mem-nil m)
+has-true f (y ∷ ys) x m e =
+  Or.elim (Bool-set (has f (y ∷ ys)) true) (eq-or-mem_of_mem-cons m)
+    (λ p. or-true-left (f y) (has f ys) (rw p at e))
+    (λ n. or-true-right (f y) (has f ys) (has-true f ys x n e))
+
+-- The first element that passes.
+pub has-witness :
+    {A : Type 0} (f : A → Bool) (xs : List A) → has f xs ≡ true → (x : A) × Mem x xs × (f x ≡ true)
+has-witness f [] e = absurd grind_qf
+has-witness {A} f (y ∷ ys) e = go (λ h. has-witness f ys h) (f y) refl
+  where
+    go : (has f ys ≡ true → (x : A) × Mem x ys × (f x ≡ true)) → (b : Bool) → f y ≡ b → (x : A) × Mem x (y ∷ ys) × (f x ≡ true)
+    go rec true p = (y, mem-cons_self, p)
+    go rec false p =
+      let r : (x : A) × Mem x ys × (f x ≡ true) = rec (grind_qf (p, e)) in
+      (r.0, mem-cons_of_mem y r.1, r.2)
+
+pub keep-sub : {A : Type 0} (f : A → Bool) (xs : List A) (x : A) → Mem x (keep f xs) → Mem x xs
+keep-sub f [] x m = m
+keep-sub {A} f (y ∷ ys) x m = go (keep-sub f ys x) (f y) m
+  where
+    go : (Mem x (keep f ys) → Mem x ys) → (b : Bool) → Mem x (cond b (y ∷ keep f ys) (keep f ys)) → Mem x (y ∷ ys)
+    go rec true n =
+      Or.elim Mem-prop (eq-or-mem_of_mem-cons n)
+        (λ p. rw p mem-cons_self)
+        (λ o. mem-cons_of_mem y (rec o))
+    go rec false n = mem-cons_of_mem y (rec n)
+
+pub keep-mem :
+    {A : Type 0} (f : A → Bool) (xs : List A) (x : A) → Mem x xs → f x ≡ true → Mem x (keep f xs)
+keep-mem f [] x m e = m
+keep-mem {A} f (y ∷ ys) x m e = go (λ n. keep-mem f ys x n e) (f y) refl
+  where
+    go : (Mem x ys → Mem x (keep f ys)) → (b : Bool) → f y ≡ b → Mem x (cond b (y ∷ keep f ys) (keep f ys))
+    go rec true p =
+      Or.elim Mem-prop (eq-or-mem_of_mem-cons m)
+        (λ q. rw q mem-cons_self)
+        (λ n. mem-cons_of_mem y (rec n))
+    go rec false p =
+      Or.elim Mem-prop (eq-or-mem_of_mem-cons m)
+        (λ q. absurd (grind_qf (p, ap f q, e)))
+        (λ n. rec n)
+
+-- What is kept passes the test.
+pub keep-passes :
+    {A : Type 0} (f : A → Bool) (xs : List A) (x : A) → Mem x (keep f xs) → f x ≡ true
+keep-passes f [] x m = absurd (not-mem-nil m)
+keep-passes {A} f (y ∷ ys) x m = go (keep-passes f ys x) (f y) refl m
+  where
+    go : (Mem x (keep f ys) → f x ≡ true) → (b : Bool) → f y ≡ b
+        → Mem x (cond b (y ∷ keep f ys) (keep f ys)) → f x ≡ true
+    go rec true p n =
+      Or.elim (Bool-set (f x) true) (eq-or-mem_of_mem-cons n) (λ q. rw q p) (λ o. rec o)
+    go rec false p n = rec n

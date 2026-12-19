@@ -1,0 +1,85 @@
+-- Accepted by AnTT (anthropics/rattle 3237c149) on macOS, 19 December 2026. Not yet checked on x86-64
+-- Linux, the only system that AnTT's authors vouch for.
+
+-- Short runs of the rules. Each expects the votes named, and AnTT computes them: `refl` is
+-- accepted only if the two sides come out equal. Most follow a test of agave-votor 4.3.2
+-- (Apache-2.0), src/event_handler.rs, named above it.
+
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from votor.Spec use
+    Block, Event, Vote, finalize, first_shred, leader_timeout, notar_fallback, notarize, notarized,
+    parent_ready, replayed, restart, rooted, safe_to_notar, safe_to_skip, sent, skip, skip_fallback,
+    standstill, start, timeout
+
+abbrev blk : ℕ → ℕ → Block
+blk k i = record { slot = k; id = i }
+
+abbrev genesis : Block
+genesis = blk 0 100
+
+abbrev votes : List Event → List Vote
+votes es = sent (start genesis) es
+
+-- A block waits for its parent, is voted for, gets its certificate and is final.
+pub good_slot :
+  votes [ replayed (blk 1 11) genesis, parent_ready 1 genesis, notarized (blk 1 11) ]
+    ≡ [ notarize (blk 1 11), finalize 1 ]
+good_slot = refl
+
+-- `test_received_block_notarized_and_timeout`: the certificate may come before the block, a final
+-- slot gets no fallback vote, and a window that was skipped gets no other first vote.
+pub notarized_and_timeout :
+  votes [
+      replayed (blk 1 11) genesis, parent_ready 1 genesis, notarized (blk 1 11),
+      replayed (blk 2 12) (blk 1 11), notarized (blk 2 12),
+      notarized (blk 3 13), replayed (blk 3 13) (blk 2 12),
+      safe_to_skip 3, timeout 4, replayed (blk 4 14) (blk 3 13), replayed (blk 5 15) (blk 4 14) ]
+    ≡ [
+      notarize (blk 1 11), finalize 1, notarize (blk 2 12), finalize 2, notarize (blk 3 13), finalize 3,
+      skip 4, skip 5, skip 6, skip 7 ]
+notarized_and_timeout = refl
+
+-- `test_received_timeout_crashed_leader_and_first_shred`
+pub leader_crashed :
+  votes [ leader_timeout 4, first_shred 8, leader_timeout 8 ] ≡ [ skip 4, skip 5, skip 6, skip 7 ]
+leader_crashed = refl
+
+-- `test_try_skip_window_starts_after_unaligned_genesis`
+pub unaligned_genesis : sent (start (blk 1 11)) [ timeout 2 ] ≡ [ skip 2, skip 3 ]
+unaligned_genesis = refl
+
+-- `test_received_safe_to_notar`
+pub fallback_for_blocks :
+  votes [
+      replayed (blk 1 11) genesis, parent_ready 1 genesis,
+      safe_to_notar (blk 1 21), safe_to_notar (blk 1 31), safe_to_notar (blk 1 21) ]
+    ≡ [ notarize (blk 1 11), skip 2, skip 3, notar_fallback (blk 1 21), notar_fallback (blk 1 31) ]
+fallback_for_blocks = refl
+
+-- `test_received_safe_to_skip`; and after the fallback vote, a certificate brings no finalize vote.
+pub fallback_to_skip :
+  votes [
+      replayed (blk 1 11) genesis, parent_ready 1 genesis, safe_to_skip 1, safe_to_skip 1,
+      notarized (blk 1 11) ]
+    ≡ [ notarize (blk 1 11), skip 2, skip 3, skip_fallback 1 ]
+fallback_to_skip = refl
+
+-- `test_received_standstill`
+pub sent_again :
+  votes [
+      replayed (blk 1 11) genesis, parent_ready 1 genesis, timeout 2, standstill 0, rooted 1, standstill 1 ]
+    ≡ [
+      notarize (blk 1 11), skip 2, skip 3,
+      notarize (blk 1 11), skip 2, skip 3,
+      skip 2, skip 3 ]
+sent_again = refl
+
+-- After a restart, another block for a slot that has a vote gets none, and neither does a timeout.
+pub restarted :
+  votes [
+      replayed (blk 1 11) genesis, parent_ready 1 genesis, restart, parent_ready 1 genesis,
+      replayed (blk 1 21) genesis, timeout 1, notarized (blk 1 11) ]
+    ≡ [ notarize (blk 1 11), finalize 1 ]
+restarted = refl

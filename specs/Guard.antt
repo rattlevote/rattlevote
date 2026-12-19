@@ -1,0 +1,61 @@
+-- Accepted by AnTT (anthropics/rattle 3237c149) on macOS, 19 December 2026. Not yet checked on x86-64
+-- Linux, the only system that AnTT's authors vouch for.
+--
+-- This file holds statements alone: that AnTT accepts it says that they make sense, and not that they
+-- are true. The proofs are in proofs/Guard.antt.
+
+-- What the guard promises of all the votes ever sent: no two of them contradict each other.
+--
+-- The events are any list at all, in any order, so they may hold `restart` any number of times, at
+-- any place. The list of votes is whole: votes that the state has forgotten are still in it.
+--
+-- What is assumed by the model, and has to hold of the machine around it: a vote is on disk before
+-- it is sent, and a restart reads the last record written. See RULES.md, "Limites".
+
+from Prim.Native.Nat use ℕ
+from std.List use List, Mem, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+from votor.Spec use
+    Block, Event, Vote, finalize, notar_fallback, notarize, restart, sent, skip, skip_fallback, start
+
+-- Of a list of votes --------------------------------------------------------------------------
+
+-- 1. Two votes to notarize in one slot are for one block.
+abbrev pub OneNotarize : List Vote → Type 0
+OneNotarize l =
+  (a b : Block) → Mem (notarize a) l → Mem (notarize b) l → a.slot ≡ b.slot → a ≡ b
+
+-- 2. No slot has both a vote to notarize and a vote to skip.
+abbrev pub NotarizeOrSkip : List Vote → Type 0
+NotarizeOrSkip l = (b : Block) → Mem (notarize b) l → Mem (skip b.slot) l → ⊥
+
+-- 3. A slot with a finalize vote has no skip and no fallback vote, before it or after it.
+abbrev pub FinalizeAlone : List Vote → Type 0
+FinalizeAlone l =
+  (k : ℕ)
+  → Mem (finalize k) l
+  → (Mem (skip k) l → ⊥)
+    × (Mem (skip_fallback k) l → ⊥)
+    × ((b : Block) → b.slot ≡ k → Mem (notar_fallback b) l → ⊥)
+
+-- The theorems --------------------------------------------------------------------------------
+
+abbrev pub Theorem1 : Type 0
+Theorem1 = (g : Block) (es : List Event) → OneNotarize (sent (start g) es)
+
+abbrev pub Theorem2 : Type 0
+Theorem2 = (g : Block) (es : List Event) → NotarizeOrSkip (sent (start g) es)
+
+abbrev pub Theorem3 : Type 0
+Theorem3 = (g : Block) (es : List Event) → FinalizeAlone (sent (start g) es)
+
+-- The same with the restart in plain sight: votes sent before it and after it, taken together. Each
+-- follows from the theorem above by taking `es ++ (restart ∷ fs)` for its events.
+abbrev pub Theorem1-restart : Type 0
+Theorem1-restart = (g : Block) (es fs : List Event) → OneNotarize (sent (start g) (es ++ (restart ∷ fs)))
+
+abbrev pub Theorem2-restart : Type 0
+Theorem2-restart = (g : Block) (es fs : List Event) → NotarizeOrSkip (sent (start g) (es ++ (restart ∷ fs)))
+
+abbrev pub Theorem3-restart : Type 0
+Theorem3-restart = (g : Block) (es fs : List Event) → FinalizeAlone (sent (start g) (es ++ (restart ∷ fs)))

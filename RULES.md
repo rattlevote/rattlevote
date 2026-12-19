@@ -1,152 +1,151 @@
-# Les règles de vote de Votor
+# Votor's voting rules
 
-Chaque règle a un numéro, `R1` à `R21`. Le même numéro est écrit à côté du code dans [specs/Spec.antt](specs/Spec.antt). Les différences entre Agave et le white paper ont un numéro `D`.
+Each rule has a number, `R1` to `R21`. The same number stands next to the code in [specs/Spec.antt](specs/Spec.antt). The differences between Agave and the white paper have a `D` number.
 
-**État au 19 décembre 2026 : les trois théorèmes du garde-fou sont prouvés avec AnTT, pour les règles écrites dans `specs/`.** Ils tiennent aussi après une coupure de courant, si on attend le disque avant d'envoyer (`specs/Crash.antt`). **Le programme de `core/` est testé, pas prouvé** (étape 4). Le contrôle a été fait sur un Mac ; les auteurs d'AnTT ne garantissent les résultats que sur Linux x86-64.
+**Status on 19 December 2026: the three theorems of the guard are proved with AnTT, for the rules written in `specs/`.** They also hold after a power cut, if votes wait for the disk before they are sent (`specs/Crash.antt`). **The program in `core/` is tested, not proved.** The check was done on a Mac; AnTT's authors vouch for its results on x86-64 Linux only.
 
 ## Sources
 
-| Nom court | Source |
+| Short name | Source |
 |---|---|
-| EH, VH, EV, VU, ST | `agave-votor` 4.3.2 : `src/event_handler.rs`, `src/vote_history.rs`, `src/event.rs`, `src/voting_utils.rs`, `src/vote_history_storage.rs`. Le numéro qui suit est la ligne |
-| Runtime | `runtime/src/leader_schedule_utils.rs` d'Agave, au commit `a2033000` dont vient la version 4.3.2 |
-| WP | White paper Alpenglow v1.1, 22 juillet 2025. « Alg. 1, l. 6 » : algorithme 1, ligne 6 |
-| SIMD | SIMD-0326, partie « Voting ». Il résume et renvoie au white paper pour le détail |
+| EH, VH, EV, VU, ST | `agave-votor` 4.3.2: `src/event_handler.rs`, `src/vote_history.rs`, `src/event.rs`, `src/voting_utils.rs`, `src/vote_history_storage.rs`. The number that follows is the line |
+| Runtime | Agave's `runtime/src/leader_schedule_utils.rs`, at commit `a2033000`, from which version 4.3.2 was made |
+| WP | Alpenglow white paper v1.1, 22 July 2025. "Alg. 1, l. 6" means algorithm 1, line 6 |
+| SIMD | SIMD-0326, section "Voting". It summarizes, and refers to the white paper for the details |
 
-Quand Agave et le white paper diffèrent, la spécification suit **Agave**, car c'est à lui qu'on comparera notre programme.
+Where Agave and the white paper differ, the specification follows **Agave**, since that is what our program is compared with.
 
-## Quelques mots
+## A few words
 
-- **Slot** : un tour, où un validateur (le leader) peut proposer un bloc.
-- **Fenêtre** : 4 slots de suite, avec le même leader.
-- **Certificat** : la preuve qu'assez de validateurs ont voté la même chose.
-- **Racine** : le dernier slot réglé pour toujours. On oublie ce qui est avant.
-- **Vote de secours** : `notar_fallback` ou `skip_fallback`, un second vote qui débloque la situation.
+- **Slot**: a turn in which one validator (the leader) may propose a block.
+- **Window**: 4 slots in a row with the same leader.
+- **Certificate**: the proof that enough validators voted for the same thing.
+- **Root**: the last slot that is settled for good. What comes before it is forgotten.
+- **Fallback vote**: `notar_fallback` or `skip_fallback`, a second vote that gets things moving again.
 
-## Les bases
+## The basics
 
-| N° | Règle | Agave | Autres sources |
+| No. | Rule | Agave | Other sources |
 |---|---|---|---|
-| R1 | Il y a cinq votes : `notarize` (je valide ce bloc), `skip` (je passe ce slot), `finalize` (ce slot est définitif), et les deux votes de secours | VH `add_vote` 200 | WP déf. 11, table 5 ; SIMD |
-| R2 | Le cœur du vote réagit à des événements. Il ne regarde ni le réseau ni l'heure | EV `VotorEvent` ; EH `handle_event` 268 | WP Alg. 1, déf. 15 à 17 |
-| R3 | On garde en mémoire ses votes, les blocs certifiés, les parents prêts et la racine | VH `VoteHistory` 44 | WP déf. 18 |
-| R4 | Les slots vont par fenêtres de 4 : 0 à 3, 4 à 7, etc. | Runtime `first_of_consecutive_leader_slots` 73, `last_of_consecutive_leader_slots` 80 | WP Alg. 2, l. 1-2 (sans fixer 4) |
-| R5 | Un vote est d'abord noté, puis écrit sur le disque, puis envoyé | VU `insert_vote_and_create_bls_message` 286 ; EH `event_loop` 116 | D10 |
+| R1 | There are five votes: `notarize` (I approve this block), `skip` (I skip this slot), `finalize` (this slot is final), and the two fallback votes | VH `add_vote` 200 | WP def. 11, table 5; SIMD |
+| R2 | The voting core reacts to events. It looks at neither the network nor the time | EV `VotorEvent`; EH `handle_event` 268 | WP Alg. 1, def. 15 to 17 |
+| R3 | It remembers its votes, the certified blocks, the ready parents and the root | VH `VoteHistory` 44 | WP def. 18 |
+| R4 | Slots go by windows of 4: 0 to 3, 4 to 7, and so on | Runtime `first_of_consecutive_leader_slots` 73, `last_of_consecutive_leader_slots` 80 | WP Alg. 2, l. 1-2 (without fixing 4) |
+| R5 | A vote is first recorded, then written to disk, then sent | VU `insert_vote_and_create_bls_message` 286; EH `event_loop` 116 | D10 |
 
-## Quand voter
+## When to vote
 
-| N° | Règle | Agave | White paper |
+| No. | Rule | Agave | White paper |
 |---|---|---|---|
-| R6 | **Finalize** : le bloc a un certificat de notarization, on a voté `notarize` pour ce bloc précis, on n'a pas déjà voté `finalize`, et on n'a ni `skip` ni vote de secours dans ce slot | EH `try_final` 851 ; VH `bad_window` 177 | Alg. 2, l. 18-21 ; D7 |
-| R7 | **Notarize** : on n'a voté ni `notarize` ni `skip` dans ce slot, et le parent convient. Premier slot d'une fenêtre : ce parent est « prêt ». Autres slots : le parent est dans le slot juste avant, et on a voté `notarize` pour lui. Puis on essaie tout de suite R6 | EH `try_notar` 763 | Alg. 2, l. 7-17 ; D1, D8 |
-| R8 | Les blocs en attente sont réessayés, du plus petit slot au plus grand | EH `check_pending_blocks` 818 | Alg. 2, l. 28-30 ; D5 |
-| R9 | **Skip** : on passe tous les slots de la fenêtre où l'on n'a pas encore voté, à partir de la racine | EH `try_skip_window` 882 | Alg. 2, l. 22-27 ; D6, D9 |
+| R6 | **Finalize**: the block has a notarization certificate, we voted `notarize` for that very block, we have not voted `finalize` yet, and we cast neither `skip` nor a fallback vote in this slot | EH `try_final` 851; VH `bad_window` 177 | Alg. 2, l. 18-21; D7 |
+| R7 | **Notarize**: we voted neither `notarize` nor `skip` in this slot, and the parent is right. First slot of a window: that parent is "ready". Other slots: the parent is in the slot just before, and we voted `notarize` for it. Then R6 is tried at once | EH `try_notar` 763 | Alg. 2, l. 7-17; D1, D8 |
+| R8 | Waiting blocks are tried again, from the smallest slot to the largest | EH `check_pending_blocks` 818 | Alg. 2, l. 28-30; D5 |
+| R9 | **Skip**: skip every slot of the window in which we have not voted yet, from the root on | EH `try_skip_window` 882 | Alg. 2, l. 22-27; D6, D9 |
 
-## Que faire à chaque événement
+## What to do on each event
 
-| N° | Événement | Réaction | Agave | White paper |
+| No. | Event | Reaction | Agave | White paper |
 |---|---|---|---|---|
-| R10 | Tout slot au niveau de la racine ou avant | Ignoré. `standstill` n'est ignoré que strictement avant la racine | EV `should_ignore` 82 ; EH 183 | D6 |
-| R11 | `replayed` : un bloc a été exécuté et il est valide | Essayer R7. Si ça marche, R8. Sinon, si on n'a pas voté dans ce slot, mettre le bloc en attente | EH 279 | Alg. 1, l. 1-5 ; D5 |
-| R12 | `notarized` : un bloc a son certificat | Le noter, puis essayer R6 | EH 351 | Alg. 1, l. 9-11 |
-| R13 | `parent_ready` : on peut construire sur ce parent | Le noter, puis R8 | EH `handle_parent_ready_event` 226 | Alg. 1, l. 12-15 ; D2 |
-| R14 | `timeout` : le temps du slot est fini | Si on n'a pas voté dans ce slot, R9 | EH 401 | Alg. 1, l. 6-8 |
-| R15 | `leader_timeout` : aucun signe du leader | Comme R14, sauf si un premier morceau du bloc est arrivé (`first_shred`) | EH 366 et 392 | D3 |
-| R16 | `safe_to_notar` : un vote de secours pour ce bloc est sans danger | R9, puis `notar_fallback`, sauf si on a voté `finalize` ou déjà ce même vote | EH 424 | Alg. 1, l. 16-20 ; D4 |
-| R17 | `safe_to_skip` : un skip de secours est sans danger | R9, puis `skip_fallback`, sauf si on a voté `finalize` ou déjà ce même vote | EH 447 | Alg. 1, l. 21-25 ; D4 |
-| R18 | `standstill` : plus rien n'est finalisé depuis un moment | Renvoyer ses votes des slots après le dernier slot final. Aucun vote nouveau | EH 533, `refresh_votes` 911 ; VH `votes_cast_since` 163 | Section 3.3, « Standstill » |
-| R19 | `rooted` : la racine avance | Oublier ce qui est avant. Le disque n'est réécrit qu'au prochain vote | VH `set_root` 293 ; `src/root_utils.rs` `set_root` 39 ; EH 667 et 947 | D6 |
-| R20 | `restart` : le programme redémarre | Repartir des votes écrits sur le disque ; les blocs en attente sont perdus | VH `restore` 318 ; EH `handle_set_identity` 667 | D10 |
-| R21 | Départ | Le bloc de genèse compte comme voté et certifié, mais son vote n'est pas envoyé | VH `initialize_genesis` 104 | Absent |
+| R10 | Any slot at the root or before it | Ignored. `standstill` is ignored only strictly before the root | EV `should_ignore` 82; EH 183 | D6 |
+| R11 | `replayed`: a block was executed and is valid | Try R7. If it works, R8. If not, and we have not voted in this slot, the block waits | EH 279 | Alg. 1, l. 1-5; D5 |
+| R12 | `notarized`: a block has its certificate | Record it, then try R6 | EH 351 | Alg. 1, l. 9-11 |
+| R13 | `parent_ready`: this parent can be built on | Record it, then R8 | EH `handle_parent_ready_event` 226 | Alg. 1, l. 12-15; D2 |
+| R14 | `timeout`: the slot's time is over | If we have not voted in this slot, R9 | EH 401 | Alg. 1, l. 6-8 |
+| R15 | `leader_timeout`: no sign of the leader | As R14, unless a first piece of the block came in (`first_shred`) | EH 366 and 392 | D3 |
+| R16 | `safe_to_notar`: a fallback vote for this block is safe | R9, then `notar_fallback`, unless we voted `finalize` or already cast this same vote | EH 424 | Alg. 1, l. 16-20; D4 |
+| R17 | `safe_to_skip`: a fallback skip is safe | R9, then `skip_fallback`, unless we voted `finalize` or already cast this same vote | EH 447 | Alg. 1, l. 21-25; D4 |
+| R18 | `standstill`: nothing has been final for a while | Send again our votes for the slots after the last final slot. No new vote | EH 533, `refresh_votes` 911; VH `votes_cast_since` 163 | Section 3.3, "Standstill" |
+| R19 | `rooted`: the root moves forward | Forget what is before it. The disk is written again only at the next vote | VH `set_root` 293; `src/root_utils.rs` `set_root` 39; EH 667 and 947 | D6 |
+| R20 | `restart`: the program starts again | Go on from the votes written on disk; waiting blocks are lost | VH `restore` 318; EH `handle_set_identity` 667 | D10 |
+| R21 | Start | The genesis block counts as voted for and certified, but its vote is not sent | VH `initialize_genesis` 104 | Absent |
 
-## Les différences entre Agave et le white paper
+## Where Agave and the white paper differ
 
-| N° | Agave 4.3.2 | White paper v1.1 | Effet |
+| No. | Agave 4.3.2 | White paper v1.1 | Effect |
 |---|---|---|---|
-| D1 | Le slot 1 suit aussi la règle « premier slot » (EH 775) | Seulement le premier slot de la fenêtre | Nécessaire, car le slot 0 est la genèse |
-| D2 | Un parent peut être noté prêt au milieu d'une fenêtre, si on rejoint le réseau en cours de route (EH `add_missing_parent_ready` 620) | Uniquement pour le premier slot (déf. 15) | Lance les minuteries du reste de la fenêtre. Voir la remarque plus bas |
-| D3 | Un minuteur en plus, pour un leader en panne (EH 392) | Évoqué comme optimisation possible (après la déf. 17), sans règle | On peut passer la fenêtre plus tôt |
-| D4 | Un vote de secours n'est envoyé qu'une fois par bloc, ou par slot (EH 430 et 450) | L'algorithme 1 n'a pas ce contrôle | Pas de répétition |
-| D5 | Plusieurs blocs peuvent attendre dans un même slot (EH 57 et 319) | Un seul, le dernier remplace l'autre (Alg. 1, l. 5) | Agave peut voter là où l'algorithme a oublié un bloc |
-| D6 | Il y a une racine : événements anciens ignorés, votes anciens oubliés, skip à partir de la racine | Aucune racine dans l'algorithme de vote ; skip de toute la fenêtre | Mémoire limitée |
-| D7 | Refuse un second `finalize` dans le même slot (EH 858) | `tryFinal` ne teste pas `ItsOver` (Alg. 2, l. 19) | Pas de répétition |
-| D8 | Vérifie que le parent est bien dans le slot juste avant (EH 784) | Compris dans `state[s−1]` (Alg. 2, l. 11) | Aucun, même règle |
-| D9 | Un skip n'efface pas les blocs en attente (EH 882) | Il les efface (Alg. 2, l. 27) | Aucun sur les votes : R7 les refuse ensuite |
-| D10 | Votes écrits sur le disque et relus au redémarrage (VU 286, VH 318) | Le vote ne parle pas de disque | Indispensable pour ne pas se contredire après un redémarrage |
-| D11 | Délai de base de 400 ms, pour une hypothèse réseau Δ de 250 ms (`src/common.rs`) | Suggère 3 Δ, soit 750 ms avec ce Δ (section 2.6) | Hors de cette étape : les minuteries arrivent comme des événements |
+| D1 | Slot 1 also follows the "first slot" rule (EH 775) | Only the first slot of the window | Needed, since slot 0 is the genesis |
+| D2 | A parent can be recorded as ready in the middle of a window, when joining the network along the way (EH `add_missing_parent_ready` 620) | Only for the first slot (def. 15) | Starts the timers for the rest of the window. See the remark below |
+| D3 | One more timer, for a leader that is down (EH 392) | Mentioned as a possible optimization (after def. 17), with no rule | The window can be skipped earlier |
+| D4 | A fallback vote is sent only once per block, or per slot (EH 430 and 450) | Algorithm 1 has no such check | No repetition |
+| D5 | Several blocks can wait in one slot (EH 57 and 319) | Only one: the latest replaces the other (Alg. 1, l. 5) | Agave can vote where the algorithm has forgotten a block |
+| D6 | There is a root: old events are ignored, old votes forgotten, skips start from the root | No root in the voting algorithm; the whole window is skipped | Bounded memory |
+| D7 | Refuses a second `finalize` in the same slot (EH 858) | `tryFinal` does not test `ItsOver` (Alg. 2, l. 19) | No repetition |
+| D8 | Checks that the parent is in the slot just before (EH 784) | Implied by `state[s−1]` (Alg. 2, l. 11) | None, same rule |
+| D9 | A skip does not clear the waiting blocks (EH 882) | It clears them (Alg. 2, l. 27) | None on the votes: R7 refuses them afterwards |
+| D10 | Votes are written to disk and read again on restart (VU 286, VH 318) | Voting does not mention a disk | Essential to avoid contradicting itself after a restart |
+| D11 | Base delay of 400 ms, for a network assumption Δ of 250 ms (`src/common.rs`) | Suggests 3 Δ, so 750 ms with this Δ (section 2.6) | Outside this step: timers arrive as events |
 
-Le SIMD ne contredit ni l'un ni l'autre sur ces points : il n'entre pas dans ce détail.
+The SIMD contradicts neither of them on these points: it does not go into this detail.
 
-**Remarque sur D2.** Un commentaire d'Agave (EH 598 à 619) dit qu'un nœud qui rejoint au slot 9 votera tout de suite `notarize` pour ce slot. D'après ma lecture du code, ce n'est pas le cas : `try_notar` ne regarde les parents prêts que pour un premier slot, et 9 n'en est pas un. Le nœud passera plutôt par le `timeout`. La spécification suit le code, pas le commentaire. La comparaison avec le vrai Agave va dans ce sens : 2 992 parents trouvés prêts ainsi, sans différence de vote.
+**Remark on D2.** A comment in Agave (EH 598 to 619) says that a node that joins at slot 9 will vote `notarize` for that slot at once. From my reading of the code, it does not: `try_notar` looks at ready parents only for a first slot, and 9 is not one. The node will go through the `timeout` instead. The specification follows the code, not the comment. The comparison with the real Agave points the same way: 2,992 parents were found ready like this, with no difference in the votes.
 
-## Le garde-fou
+## The guard
 
-Les énoncés sont dans [specs/Guard.antt](specs/Guard.antt). Ils portent sur **tous** les votes envoyés depuis le départ, pour n'importe quelle suite d'événements, y compris des redémarrages :
+The statements are in [specs/Guard.antt](specs/Guard.antt). They are about **all** the votes sent since the start, for any sequence of events, restarts included:
 
-1. Jamais deux `notarize` pour deux blocs différents du même slot (WP lemme 20).
-2. Jamais `notarize` et `skip` dans le même slot (WP lemme 20).
-3. Jamais `finalize` avec un `skip` ou un vote de secours dans le même slot, quel que soit l'ordre. Le lemme 22 du WP couvre les votes de secours ; pour le `skip`, voir Alg. 2, l. 19.
+1. Never two `notarize` votes for two different blocks of one slot (WP lemma 20).
+2. Never `notarize` and `skip` in one slot (WP lemma 20).
+3. Never `finalize` together with a `skip` or a fallback vote in one slot, in either order. Lemma 22 of the WP covers the fallback votes; for `skip`, see Alg. 2, l. 19.
 
-Chacun est aussi écrit une seconde fois avec le redémarrage bien visible.
+Each is also written a second time with the restart in plain sight.
 
-Les preuves sont dans [proofs/](proofs/Guard.antt), environ 650 lignes. L'idée, en deux phrases : les votes oubliés sont tous avant la racine, et on ne vote plus jamais avant la racine. Pour les autres slots, l'historique est complet, donc les tests faits avant chaque vote voient tout ce qu'il faut voir.
+The proofs are in [proofs/](proofs/Guard.antt), about 650 lines. The idea in two sentences: forgotten votes are all before the root, and nothing is ever voted before the root again. For the other slots the history is complete, so the tests made before each vote see all that they need to see.
 
-## Après une coupure de courant
+## After a power cut
 
-Les règles ci-dessus croient le disque sur parole. Un vrai disque peut perdre ses dernières écritures si le courant est coupé. [specs/Crash.antt](specs/Crash.antt) ajoute donc trois règles autour du vote :
+The rules above take the disk at its word. A real disk can lose its latest writes when the power is cut. So [specs/Crash.antt](specs/Crash.antt) adds three rules around the vote:
 
-1. Les votes attendent que le disque confirme avoir écrit leur trace. Alors seulement, ils partent.
-2. Après une coupure, on repart de ce que le disque contient : la dernière trace confirmée, ou une plus récente.
-3. Si aucune trace n'est lisible, on se tait. Un humain peut faire repartir le validateur à un slot **plus récent que tous ceux où il a voté**. Aucun programme ne peut vérifier ce choix.
+1. Votes wait until the disk confirms that it wrote their record. Only then do they go out.
+2. After a power cut, the program goes on from what the disk holds: the last confirmed record, or a later one.
+3. If no record can be read, it stays silent. A human can let the validator vote again from a slot **later than every slot it voted in**. No program can check that choice.
 
-Deux théorèmes, prouvés dans [proofs/Crash.antt](proofs/Crash.antt) :
+Two theorems, proved in [proofs/Crash.antt](proofs/Crash.antt):
 
-- `crash-safe` : les trois promesses du garde-fou tiennent pour toute suite d'événements, d'arrêts, de coupures et de traces perdues.
-- `same-votes` : sans panne, cette version prudente envoie exactement les mêmes votes que les règles d'origine.
+- `crash-safe`: the three promises of the guard hold for any sequence of events, crashes, power cuts and lost records.
+- `same-votes`: with no failure, this careful version sends exactly the same votes as the original rules.
 
-[specs/CrashExamples.antt](specs/CrashExamples.antt) montre, calcul à l'appui, que les deux raccourcis sont dangereux **dans ces règles** : envoyer avant la confirmation du disque, et repartir de zéro après une trace perdue.
+[specs/CrashExamples.antt](specs/CrashExamples.antt) shows by computation that both shortcuts are dangerous **in these rules**: sending before the disk confirms, and starting from scratch after a lost record.
 
-Ce que ces preuves supposent : une trace est écrite en entier ou pas du tout (le programme la protège par une somme de contrôle), un disque qui dit « c'est écrit » dit vrai, et une trace confirmée reste lisible ou est déclarée perdue.
+What these proofs assume: a record is written whole or not at all (the program protects it with a checksum), a disk that says "it is written" tells the truth, and a confirmed record stays readable or is declared lost.
 
-## Limites
+## Limits
 
-Ce que la spécification suppose ou laisse de côté :
+What the specification assumes or leaves out:
 
-- **Le disque, dans `specs/Spec.antt`, est fiable.** Agave n'attend pas que le disque ait vraiment tout écrit (ST 195). C'est un choix assumé : leur commentaire dit que l'attente coûte en performance. `specs/Crash.antt` traite ce cas.
-- **Le fichier des votes est lisible.** Si la lecture échoue lors d'un changement d'identité, Agave repart d'un historique vide (EH 680 à 682), tout en restant limité par la racine de ses banques. `specs/Crash.antt` choisit le silence.
-- **Un redémarrage arrive entre deux événements,** pas au milieu d'un événement.
-- **Le validateur peut toujours voter.** Agave a des cas où il note un vote sans l'envoyer ni l'écrire (VU 293 à 297).
-- **Une seule identité.** L'événement `SetIdentity` d'Agave est absent.
-- **L'extérieur décide de quatre choses :** quand un parent est prêt, quand un vote de secours est sans danger (WP déf. 16), quand la racine avance, quand un délai est passé. `rooted` remplace le calcul fait par Agave sur `Finalized`.
-- **Événements d'Agave sans effet sur les votes, absents ici :** `BlockNotarFallback` et `ProduceWindow`. Le vote `genesis` l'est aussi : il ne sert qu'à la migration.
-- **Le programme ignore les slots à plus de 100 000 de la racine** (environ 11 heures), pour limiter la mémoire. Ni les règles ni Agave n'ont cette limite. Ne pas voter est toujours sans danger.
-- **Les nombres n'ont pas de limite,** alors que les slots d'Agave tiennent sur 64 bits. Un identifiant de bloc est vu comme un nombre.
+- **The disk, in `specs/Spec.antt`, is reliable.** Agave does not wait until the disk has really written everything (ST 195). This is a deliberate choice: their comment says that waiting costs performance. `specs/Crash.antt` deals with this case.
+- **The vote file can be read.** If reading fails during a change of identity, Agave goes on from an empty history (EH 680 to 682), while still bounded by the root of its banks. `specs/Crash.antt` chooses silence.
+- **A restart comes between two events,** not in the middle of one.
+- **The validator can always vote.** Agave has cases where it records a vote without sending or writing it (VU 293 to 297).
+- **One identity only.** Agave's `SetIdentity` event is absent.
+- **The outside decides four things:** when a parent is ready, when a fallback vote is safe (WP def. 16), when the root moves forward, when a delay is over. `rooted` stands for what Agave computes on `Finalized`.
+- **Agave events with no effect on the votes, absent here:** `BlockNotarFallback` and `ProduceWindow`. So is the `genesis` vote, which serves only for the migration.
+- **The program ignores slots more than 100,000 past the root** (about 11 hours), to bound its memory. Neither the rules nor Agave have this limit. Not voting is always safe.
+- **Numbers have no bound,** while Agave's slots fit in 64 bits. A block id is seen as a number.
 
-## Ce qui a été contrôlé
+## What was checked
 
-| Contrôle | Résultat |
+| Check | Result |
 |---|---|
-| Lecture par AnTT sur Mac (Rattle `3237c149`) | Acceptée : 103 déclarations, 0 refus. Quatre fautes mises exprès dans des copies ont bien été refusées |
-| Lecture par AnTT sur Linux x86-64 | **Pas faite** |
-| Preuve des trois théorèmes, et des mêmes avec redémarrage | **Faite**, acceptée par AnTT sur Mac, avec les deux théorèmes sur les coupures : 106 déclarations, 0 refus, aucun trou, aucun axiome signalé |
-| Chaque règle retirée compte-t-elle vraiment ? | Cinq règles retirées une par une, dans des copies : la preuve est refusée à chaque fois, et un scénario calculé par AnTT envoie bien des votes contradictoires. Les règles : sauvegarde sur disque, deux tests sur la racine, pas de `skip-fallback` après `finalize`, pas de `finalize` après `skip-fallback` |
-| Exemples de [specs/Examples.antt](specs/Examples.antt) | Calculés et acceptés par AnTT |
-| Brouillon en Python : les règles et le code d'Agave recopiés à la main, puis comparés | 33 077 suites d'événements au hasard, 0 différence, 0 vote contradictoire. Les 8 exemples donnent les votes attendus |
+| Specification read by AnTT on a Mac (Rattle `3237c149`) | Accepted: 103 declarations, 0 refused. Four mistakes made on purpose in copies were refused |
+| Read by AnTT on x86-64 Linux | **Not done** |
+| Proof of the three theorems, and of the same with a restart | **Done**, accepted by AnTT on a Mac, with the two theorems on power cuts: 106 declarations, 0 refused, no hole, no axiom reported |
+| Does each rule that is removed really matter? | Five rules removed one at a time, in copies: the proof is refused each time, and a scenario computed by AnTT does send contradictory votes. The rules: saving to disk, two tests on the root, no `skip_fallback` after `finalize`, no `finalize` after `skip_fallback` |
+| Examples in [specs/Examples.antt](specs/Examples.antt) | Computed and accepted by AnTT |
+| Python draft: the rules and Agave's code copied by hand, then compared | 33,077 random sequences of events, 0 differences, 0 contradictory votes. The 8 examples give the expected votes |
+| **Real Agave 4.3.2 against the program in `core/`** | 117,600 random scenarios, 0 differences. Details and caveats: [compare/README.md](compare/README.md) |
+| The program against a line-by-line transcription of `specs/Spec.antt` | 100,000 scenarios, 6 million events, 0 differences |
+| Simulated power cuts, at any byte of the file | About 770 cuts, 86 of them in the middle of a write: no contradictory vote |
+| Damaged file | One damaged byte in an old record: it refuses to vote. In the very last record: **it cannot tell it from a power cut** |
+| 14 sabotages of the program | 13 caught by the tests. The 14th, no longer waiting for the disk, does not show without really cutting the power |
 
-| **Vrai Agave 4.3.2 contre le programme de `core/`** | 117 600 scénarios au hasard, 0 différence. Détails et réserves : [compare/README.md](compare/README.md) |
-| Programme contre une recopie ligne à ligne de `specs/Spec.antt` | 100 000 scénarios, 6 millions d'événements, 0 différence |
-| Coupures de courant simulées, à n'importe quel octet du fichier | Environ 770 coupures, dont 86 en pleine écriture : aucun vote contradictoire |
-| Fichier abîmé | Un octet abîmé dans une ancienne trace : il refuse de voter. Dans la toute dernière trace : **il ne peut pas le distinguer d'une coupure** |
-| 14 sabotages du programme | 13 repérés par les tests. Le 14e, ne plus attendre le disque, ne se voit pas sans couper vraiment le courant |
+The Python draft is **not a proof**, is not in this repository, and runs neither the real Agave nor the AnTT files. It serves to spot a misread rule early. Without saving to disk, it does find contradictory votes (3,155 sequences), so it can see them.
 
-Le brouillon Python n'est **pas une preuve** et n'exécute ni le vrai Agave ni les fichiers AnTT. Il sert à repérer tôt une règle mal comprise. Sans la sauvegarde sur disque, il trouve bien des votes contradictoires (3 155 suites), donc il sait les voir.
-
-Pour refaire le contrôle, avec le dépôt `rattle` à côté de ce dossier et AnTT construit :
+To repeat the check, with the `rattle` repository next to this folder and AnTT built:
 
 ```bash
 ../rattle/antt/target/release/antt check proofs
 ```
 
-Cette commande contrôle aussi `specs/`.
+This command also checks `specs/`.
 
-Le code d'`agave-votor` est sous licence Apache 2.0 ; les règles de `specs/` en sont tirées.
+The code of `agave-votor` is under the Apache 2.0 license; the rules in `specs/` are derived from it.

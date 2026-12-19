@@ -1,49 +1,49 @@
-# Comparaison avec le vrai Agave
+# Comparison with the real Agave
 
-Mesuré le 19 décembre 2026 sur un MacBook (Apple M3 Pro), avec `agave-votor` 4.3.2. Rien n'est encore mesuré sur un serveur Linux.
+Measured on 19 December 2026 on a MacBook (Apple M3 Pro), with `agave-votor` 4.3.2. Nothing has been measured on a Linux server yet.
 
-## Mêmes votes ?
+## Same votes?
 
-[diff.rs](diff.rs) envoie les mêmes événements au vrai `handle_event` d'Agave et à notre programme, puis compare les votes un par un.
+[diff.rs](diff.rs) sends the same events to Agave's real `handle_event` and to our program, then compares the votes one by one.
 
-| | Sans racine | Avec racine |
+| | Without a moving root | With a moving root |
 |---|---|---|
-| Scénarios | 112 000 | 5 600 |
-| Différences | **0** | **0** |
+| Scenarios | 112,000 | 5,600 |
+| Differences | **0** | **0** |
 
-En tout : 117 600 scénarios, 4 992 779 événements, 2 073 697 votes, 245 126 redémarrages, 13 931 avancées de racine. Un échec affiche sa graine, pour le rejouer. Deux règles cassées exprès dans notre programme ont bien été repérées.
+In all: 117,600 scenarios, 4,992,779 events, 2,073,697 votes, 245,126 restarts, 13,931 root moves. A failure prints its seed, so that it can be replayed. Two rules broken on purpose in our program were caught.
 
-À savoir :
+Good to know:
 
-- Agave calcule lui-même quand la racine avance et quand un parent manquant devient prêt. Notre programme reçoit ces deux faits de l'extérieur : le test les lit chez Agave et les lui donne.
-- Les redémarrages sont propres : on compare la relecture des votes, pas les coupures de courant.
-- Les événements sont tirés au hasard sur 14 slots, pas tirés du vrai réseau.
+- Agave works out by itself when the root moves and when a missing parent becomes ready. Our program gets both facts from outside: the test reads them from Agave and passes them on.
+- The restarts are clean: this compares how votes are read back, not power cuts.
+- The events are random, over 14 slots, and not taken from the real network.
 
-## Coût d'un vote écrit sur le disque
+## Cost of a vote written to disk
 
-Temps médian, trois passages de 60 mesures. « Attendre » veut dire : ne pas envoyer le vote avant que le disque confirme.
+Median time, three runs of 60 measurements. "Waiting" means: not sending the vote before the disk confirms.
 
-| Slots pas encore réglés | Agave, sans attendre (le vrai Agave) | Nous, sans attendre | Agave, si on le faisait attendre | Nous, en attendant (notre choix) | Octets, Agave | Octets, nous |
+| Slots not settled yet | Agave, not waiting (the real Agave) | Ours, not waiting | Agave, if it were made to wait | Ours, waiting (our choice) | Bytes, Agave | Bytes, ours |
 |---|---|---|---|---|---|---|
-| 4 | 172 à 203 µs | 4 à 5 µs | 3,1 à 4,0 ms | 2,6 à 3,0 ms | 579 | 53 |
-| 32 | 209 à 327 µs | 2 à 6 µs | 4,0 ms | 2,5 à 3,0 ms | 2 175 | 53 |
-| 256 | 277 à 486 µs | 3 à 6 µs | 4,0 ms | 1,7 à 3,0 ms | 14 943 | 53 |
-| 2 000 | 717 à 863 µs | 3 à 5 µs | 3,9 à 4,9 ms | 2,9 à 3,0 ms | 114 351 | 53 |
+| 4 | 172 to 203 µs | 4 to 5 µs | 3.1 to 4.0 ms | 2.6 to 3.0 ms | 579 | 53 |
+| 32 | 209 to 327 µs | 2 to 6 µs | 4.0 ms | 2.5 to 3.0 ms | 2,175 | 53 |
+| 256 | 277 to 486 µs | 3 to 6 µs | 4.0 ms | 1.7 to 3.0 ms | 14,943 | 53 |
+| 2,000 | 717 to 863 µs | 3 to 5 µs | 3.9 to 4.9 ms | 2.9 to 3.0 ms | 114,351 | 53 |
 
-Agave réécrit et signe tout son historique à chaque vote. Nous ajoutons 53 octets pour un `notarize`, et réécrivons le fichier quand il dépasse 1 Mo.
+Agave rewrites and signs its whole history at each vote. We add 53 bytes for a `notarize`, and rewrite the file when it goes past 1 MB.
 
-**À lire honnêtement :**
+**To be fair:**
 
-- À travail égal, nous écrivons beaucoup moins et plus vite.
-- **Mais notre version prudente est plus lente que le vrai Agave sur ce Mac**, car elle attend le disque : environ 3 ms contre 0,2 ms. C'est le prix de la sécurité après une coupure. Un slot dure 400 ms.
-- Agave signe son fichier avec la clé du validateur. Notre journal n'a qu'une somme de contrôle : elle voit les accidents, pas une modification volontaire. Une partie de notre avance vient de là.
+- For the same work, we write much less, and faster.
+- **But our careful version is slower than the real Agave on this Mac**, because it waits for the disk: about 3 ms against 0.2 ms. That is the price of safety after a power cut. A slot lasts 400 ms.
+- Agave signs its file with the validator's key. Our journal has only a checksum: it sees accidents, not a deliberate change. Part of our lead comes from that.
 
-## Décider
+## Deciding
 
-Tenir le compte d'un slot sans problème (200 000 slots, racine 32 slots derrière) : environ 0,8 µs pour `VoteHistory` d'Agave, 0,1 µs pour notre programme. C'est huit fois moins, mais **cela ne se verra pas en vrai** : réseau, signatures et disque coûtent bien plus.
+Keeping track of a slot with no trouble (200,000 slots, root 32 slots behind): about 0.8 µs for Agave's `VoteHistory`, 0.1 µs for our program. That is eight times less, but **it will not show in practice**: network, signatures and disk cost far more.
 
-## Refaire la comparaison
+## Repeating the comparison
 
-`sh compare/prepare.sh <dossier>` prépare la copie d'Agave et dit quelle commande lancer. `RUNS`, `ROOT_RUNS` et `FROM` règlent le nombre de scénarios et la première graine. Les mesures sont les tests `cost_of_…`, à lancer avec `--ignored`, les vérifications de débogage éteintes (`CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=false`).
+`sh compare/prepare.sh <folder>` prepares the copy of Agave; the command to run is at the top of that script. `RUNS`, `ROOT_RUNS` and `FROM` set the number of scenarios and the first seed. The measurements are the `cost_of_…` tests, to be run with `--ignored` and with debug checks off (`CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=false`).
 
-Sur Mac, il faut aussi : `LIBCLANG_PATH=/Library/Developer/CommandLineTools/usr/lib` et `DYLD_FALLBACK_LIBRARY_PATH=/Library/Developer/CommandLineTools/usr/lib:/usr/lib`.
+A Mac also needs `LIBCLANG_PATH=/Library/Developer/CommandLineTools/usr/lib` and `DYLD_FALLBACK_LIBRARY_PATH=/Library/Developer/CommandLineTools/usr/lib:/usr/lib`.

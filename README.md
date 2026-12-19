@@ -69,11 +69,11 @@ The comparison with Agave is explained in [`compare/README.md`](compare/README.m
 
 | Path | Contents |
 |---|---|
-| [`RULES.md`](RULES.md) | Each rule, its source in Agave and in the white paper, and where the two differ (in French) |
+| [`RULES.md`](RULES.md) | Each rule, its source in Agave and in the white paper, and where the two differ |
 | [`specs/`](specs) | The rules and the theorem statements, in AnTT |
 | [`proofs/`](proofs) | The proofs, in AnTT |
 | [`core/`](core) | The voter and its journal, in Rust, with no dependencies |
-| [`compare/`](compare) | The comparison with Agave: method, results, timings (notes in French) |
+| [`compare/`](compare) | The comparison with Agave: method, results, timings |
 
 ## License and credits
 

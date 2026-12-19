@@ -10,7 +10,7 @@
 -- any place. The list of votes is whole: votes that the state has forgotten are still in it.
 --
 -- What is assumed by the model, and has to hold of the machine around it: a vote is on disk before
--- it is sent, and a restart reads the last record written. See RULES.md, "Limites".
+-- it is sent, and a restart reads the last record written. See RULES.md, "Limits".
 
 from Prim.Native.Nat use ℕ
 from std.List use List, Mem, ◌++◌, ◌∷◌

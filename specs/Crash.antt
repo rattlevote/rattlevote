@@ -1,5 +1,5 @@
--- Accepted by AnTT (anthropics/rattle 3237c149) on macOS, 19 December 2026. Not yet checked on x86-64
--- Linux, the only system that AnTT's authors vouch for.
+-- Accepted by AnTT (anthropics/rattle 3237c149) on x86-64 Linux, the system that AnTT's authors
+-- vouch for, and on macOS, 19 December 2026.
 --
 -- The same voting rules on a machine whose power can fail.
 --

@@ -27,20 +27,21 @@ The statements are in [`specs/Guard.antt`](specs/Guard.antt) and [`specs/Crash.a
 
 ## What is tested, not proved
 
-**The Rust program in [`core/`](core) is not proved to match the rules.** That is the next step, in Rattle. So far, on one Mac:
+Rattle compiles the program in [`core/`](core) unchanged and proves that it is memory safe: no undefined behavior, for any input. That relies on the parts that [Rattle asks you to trust](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md), and on a prebuilt compiler whose hash several people reproduced, but which we have not built ourselves yet.
+
+**The program is not proved to match the rules.** That is the next step. So far:
 
 | Test | Result |
 |---|---|
-| Against the real `agave-votor` 4.3.2 | 117,600 random scenarios, about 2 million votes, 0 differences |
+| Against the real `agave-votor` 4.3.2 | 134,400 random scenarios, over 2 million votes, 0 differences |
 | Against a transcription of the specification | 100,000 random scenarios, 0 differences |
 | Simulated power cuts | About 770, no contradictory vote |
 
 Known limits:
 
-- The proofs were checked on macOS only. AnTT's authors vouch for x86-64 Linux only.
 - The power cuts are simulated. No machine was unplugged.
 - If the disk spoils the very last record after a good sync, the program takes it for a power cut and can forget that vote.
-- Waiting for the disk has a price: about 3 ms per vote on our Mac, against about 0.2 ms for Agave, which chooses not to wait.
+- Waiting for the disk has a price: about 0.3 ms per vote on a Linux server, against about 0.09 ms for Agave, which chooses not to wait.
 
 ## Check it yourself
 
@@ -61,6 +62,12 @@ The program, with Rust 1.97.1:
 
 ```bash
 cd core && cargo test --release
+```
+
+The program, with Rattle, on x86-64 Linux with `rattle` beside this repository and [its compiler built](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle#getting-started). This proves that it is memory safe, then runs it on random histories and power cuts:
+
+```bash
+cd core && bazel run //tests/common:check -- 20000 100
 ```
 
 The comparison with Agave is explained in [`compare/README.md`](compare/README.md).

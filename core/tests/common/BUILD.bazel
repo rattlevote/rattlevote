@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Random histories and power cuts, with the program that Rattle made.
+rattle_binary(
+    name = "check",
+    srcs = glob(["*.rs"]),
+    root = "check.rs",
+    deps = [
+        "//:votor_core",
+        "@rattle//library/std",
+    ],
+)

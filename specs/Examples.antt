@@ -1,5 +1,5 @@
--- Accepted by AnTT (anthropics/rattle 3237c149) on macOS, 19 December 2026. Not yet checked on x86-64
--- Linux, the only system that AnTT's authors vouch for.
+-- Accepted by AnTT (anthropics/rattle 3237c149) on x86-64 Linux, the system that AnTT's authors
+-- vouch for, and on macOS, 19 December 2026.
 
 -- Short runs of the rules. Each expects the votes named, and AnTT computes them: `refl` is
 -- accepted only if the two sides come out equal. Most follow a test of agave-votor 4.3.2

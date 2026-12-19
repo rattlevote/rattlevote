@@ -1,0 +1,2 @@
+# Options for Rattle's own folder count here too.
+try-import %workspace%/../../rattle/rattle/user.bazelrc

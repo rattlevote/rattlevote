@@ -1,5 +1,5 @@
--- Accepted by AnTT (anthropics/rattle 3237c149) on macOS, 19 December 2026. Not yet checked on x86-64
--- Linux, the only system that AnTT's authors vouch for.
+-- Accepted by AnTT (anthropics/rattle 3237c149) on x86-64 Linux, the system that AnTT's authors
+-- vouch for, and on macOS, 19 December 2026.
 
 -- The voting rules of Votor, the voting part of Alpenglow: an event goes in, votes come out.
 -- No network, no signatures, no clock: what they decide arrives here as events.

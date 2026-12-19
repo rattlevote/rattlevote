@@ -1,0 +1,7 @@
+"""Builds the core with Rattle. Its checkout is expected beside this repository."""
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "../../rattle/rattle",  # .bazelrc has this path too.
+)

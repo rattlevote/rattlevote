@@ -12,3 +12,7 @@ path = "src/lib.rs"
 
 [profile.release]
 overflow-checks = true
+
+[[example]]
+name = "check"
+path = "tests/common/check.rs"

@@ -1,6 +1,6 @@
 # Comparison with the real Agave
 
-Measured on 19 December 2026 on a MacBook (Apple M3 Pro), with `agave-votor` 4.3.2. Nothing has been measured on a Linux server yet.
+Measured on 19 December 2026 with `agave-votor` 4.3.2, on a MacBook (Apple M3 Pro) and on a rented Linux server (8 virtual cores of an AMD EPYC Milan, virtual disk).
 
 ## Same votes?
 
@@ -11,7 +11,7 @@ Measured on 19 December 2026 on a MacBook (Apple M3 Pro), with `agave-votor` 4.3
 | Scenarios | 112,000 | 5,600 |
 | Differences | **0** | **0** |
 
-In all: 117,600 scenarios, 4,992,779 events, 2,073,697 votes, 245,126 restarts, 13,931 root moves. A failure prints its seed, so that it can be replayed. Two rules broken on purpose in our program were caught.
+In all: 117,600 scenarios, 4,992,779 events, 2,073,697 votes, 245,126 restarts, 13,931 root moves. That was on the Mac. The server ran 16,800 other scenarios (712,768 events), also with 0 differences. A failure prints its seed, so that it can be replayed. Two rules broken on purpose in our program were caught.
 
 Good to know:
 
@@ -22,6 +22,17 @@ Good to know:
 ## Cost of a vote written to disk
 
 Median time, three runs of 60 measurements. "Waiting" means: not sending the vote before the disk confirms.
+
+On the Linux server:
+
+| Slots not settled yet | Agave, not waiting (the real Agave) | Ours, not waiting | Agave, if it were made to wait | Ours, waiting (our choice) | Bytes, Agave | Bytes, ours |
+|---|---|---|---|---|---|---|
+| 4 | 84 to 89 µs | 3 µs | 395 to 420 µs | 301 to 309 µs | 579 | 53 |
+| 32 | 88 to 96 µs | 3 µs | 401 to 420 µs | 296 to 315 µs | 2,175 | 53 |
+| 256 | 143 to 145 µs | 3 µs | 471 to 489 µs | 312 µs | 14,943 | 53 |
+| 2,000 | 528 to 529 µs | 3 µs | 899 to 917 µs | 297 to 308 µs | 114,351 | 53 |
+
+On the Mac:
 
 | Slots not settled yet | Agave, not waiting (the real Agave) | Ours, not waiting | Agave, if it were made to wait | Ours, waiting (our choice) | Bytes, Agave | Bytes, ours |
 |---|---|---|---|---|---|---|
@@ -35,7 +46,8 @@ Agave rewrites and signs its whole history at each vote. We add 53 bytes for a `
 **To be fair:**
 
 - For the same work, we write much less, and faster.
-- **But our careful version is slower than the real Agave on this Mac**, because it waits for the disk: about 3 ms against 0.2 ms. That is the price of safety after a power cut. A slot lasts 400 ms.
+- **But in normal conditions our careful version is slower than the real Agave**, because it waits for the disk: about 0.3 ms against 0.09 ms on the server, and 3 ms against 0.2 ms on the Mac. With 2,000 slots not settled, it is faster on the server even so. That is the price of safety after a power cut. A slot lasts 400 ms.
+- The server's disk is virtual. When it says that a write is done, we take the host's word for it.
 - Agave signs its file with the validator's key. Our journal has only a checksum: it sees accidents, not a deliberate change. Part of our lead comes from that.
 
 ## Deciding

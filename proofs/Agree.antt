@@ -1,0 +1,309 @@
+-- The program's mirror gives the votes of the specification.
+--
+-- `Core` says that a state of the one and a state of the other know the same of every slot.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use
+    drop, elements, get_or, get_or-append, get_or-append_right, get_or-drop, get_or-eq_default,
+    get_or-replicate, get_or-set-ne, get_or-set_same, length, lengths, replicate, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from votor.Spec use
+    Block, Event, Held, History, Ready, State, Vote, finalize, has, held, is_certified, is_finalize,
+    is_notar_fallback, is_notarize, is_ready, is_skip_fallback, its_over, keep, notar_fallback,
+    notarize, opens, ready_on, same, skip, skip_fallback, slot_of, spoiled, spoils, voted, voted_for
+from votor_proofs.Mirror use
+    Cell, Voter, at, blank, cast, cell_spoiled, cell_voted, filled, given, is, mark, put, write
+use std.Logic.Or
+use votor.Spec as S
+use votor_proofs.Mirror as M
+
+abbrev pub is_skip : ℕ → Vote → Bool
+is_skip k (notarize b) = false
+is_skip k (skip j) = eqb j k
+is_skip k (finalize j) = false
+is_skip k (notar_fallback b) = false
+is_skip k (skip_fallback j) = false
+
+-- Something holds of each element.
+abbrev pub All : {A : Type 0} → (A → Type 0) → List A → Type 0
+All P [] = Unit
+All P (x ∷ xs) = P x × All P xs
+
+pub record Core (m : Voter) (s : State) : Type 0 where
+  pub root : m.root ≡ s.now.root
+  pub out : m.out ≡ s.out
+  pub chosen : (b : Block) → is (at m b.slot).chosen b.id ≡ voted_for s.now b
+  pub voted : (k : ℕ) → cell_voted (at m k) ≡ S.voted s.now k
+  pub skipped : (k : ℕ) → (at m k).skipped ≡ has (is_skip k) s.now.cast
+  pub final : (k : ℕ) → (at m k).final ≡ its_over s.now k
+  pub spoiled : (k : ℕ) → cell_spoiled (at m k) ≡ S.spoiled s.now k
+  pub rescued : (k : ℕ) → (at m k).rescued ≡ has (is_skip_fallback k) s.now.cast
+  pub fallback : (b : Block)
+      → has (eqb b.id) (at m b.slot).fallbacks ≡ has (is_notar_fallback b) s.now.cast
+  pub certified : (b : Block) → has (eqb b.id) (at m b.slot).certified ≡ is_certified s.now b
+  pub ready : (k : ℕ) (p : Block) → has (same p) (at m k).ready ≡ is_ready s.now k p
+  pub shred : (k : ℕ) → (at m k).shred ≡ has (eqb k) s.shreds
+
+-- Reading a cell after a write ------------------------------------------------------------------
+
+pub get-grown : (cells : List Cell) (n j : ℕ)
+    → get_or (cells ++ replicate n blank) j blank ≡ get_or cells j blank
+unfolding replicate
+get-grown [] zero j = refl
+get-grown [] (suc n) zero = refl
+get-grown [] (suc n) (suc j) = get-grown [] n j
+get-grown (c ∷ cs) n zero = refl
+get-grown (c ∷ cs) n (suc j) = get-grown cs n j
+
+grown-long : (cells : List Cell) (i : ℕ)
+    → i < length (cells ++ replicate (suc i - length cells) blank)
+grown-long cells i = omega lengths
+
+pub get-put : (cells : List Cell) (i j : ℕ) (c : Cell)
+    → get_or (put cells i c) j blank ≡ cond (eqb j i) c (get_or cells j blank)
+get-put cells i j c = go (eqb j i) refl
+  where
+    go : (b : Bool) → eqb j i ≡ b
+        → get_or (put cells i c) j blank ≡ cond b c (get_or cells j blank)
+    go true e = let p : j ≡ i = grind in
+      rw p (get_or-set_same (cells ++ replicate (suc i - length cells) blank) i c blank
+        (grown-long cells i))
+    go false e = grind (get_or-set-ne, get-grown)
+
+pub at-write : (m : Voter) (k j : ℕ) (c : Cell)
+    → m.root ≤ k → at (write k c m) j ≡ cond (eqb j k) c (at m j)
+at-write m k j c le = go (ltb j m.root) refl
+  where
+    go : (b : Bool) → ltb j m.root ≡ b → at (write k c m) j ≡ cond (eqb j k) c (at m j)
+    go true e = grind
+    go false e = let same_test : eqb (j - m.root) (k - m.root) ≡ eqb j k = grind in
+      let got : _ ≡ _ = get-put m.cells (k - m.root) (j - m.root) c in grind_qf (got, same_test)
+
+-- What one more vote changes ----------------------------------------------------------------------
+
+pub has-snoc : {A : Type 0} (f : A → Bool) (xs : List A) (x : A)
+    → has f (xs ++ [ x ]) ≡ (has f xs || f x)
+has-snoc f [] x = grind_qf
+has-snoc f (y ∷ ys) x = grind_qf (has-snoc f ys x)
+
+filled-snoc : (xs : List ℕ) (x : ℕ) → filled (xs ++ [ x ]) ≡ true
+filled-snoc [] x = refl
+filled-snoc (y ∷ ys) x = refl
+
+-- The cell of a vote's own slot.
+mark-chosen : (v : Vote) (c : Cell) (b : Block) → b.slot ≡ slot_of v
+    → (opens (slot_of v) v ≡ true → cell_voted c ≡ false)
+    → is (mark v c).chosen b.id ≡ (is c.chosen b.id || is_notarize b v)
+mark-chosen (notarize a) c b e h =
+  let n : cell_voted c ≡ false = h grind in go c.chosen n
+  where
+    go : (o : Option ℕ) → (given o || c.skipped) ≡ false
+        → is (some a.id) b.id ≡ (is o b.id || same a b)
+    go none n = grind
+    go (some i) n = absurd grind_qf
+mark-chosen (skip k) c b e h = grind_qf
+mark-chosen (finalize k) c b e h = grind_qf
+mark-chosen (notar_fallback a) c b e h = grind_qf
+mark-chosen (skip_fallback k) c b e h = grind_qf
+
+pub mark-voted : (v : Vote) (c : Cell)
+    → cell_voted (mark v c) ≡ (cell_voted c || opens (slot_of v) v)
+mark-voted (notarize a) c = grind
+mark-voted (skip k) c = grind
+mark-voted (finalize k) c = grind
+mark-voted (notar_fallback a) c = grind
+mark-voted (skip_fallback k) c = grind
+
+mark-skipped : (v : Vote) (c : Cell) → (mark v c).skipped ≡ (c.skipped || is_skip (slot_of v) v)
+mark-skipped (notarize a) c = grind
+mark-skipped (skip k) c = grind
+mark-skipped (finalize k) c = grind
+mark-skipped (notar_fallback a) c = grind
+mark-skipped (skip_fallback k) c = grind
+
+mark-final : (v : Vote) (c : Cell) → (mark v c).final ≡ (c.final || is_finalize (slot_of v) v)
+mark-final (notarize a) c = grind
+mark-final (skip k) c = grind
+mark-final (finalize k) c = grind
+mark-final (notar_fallback a) c = grind
+mark-final (skip_fallback k) c = grind
+
+mark-spoiled : (v : Vote) (c : Cell)
+    → cell_spoiled (mark v c) ≡ (cell_spoiled c || spoils (slot_of v) v)
+mark-spoiled (notarize a) c = grind
+mark-spoiled (skip k) c = grind
+mark-spoiled (finalize k) c = grind
+mark-spoiled (notar_fallback a) c = grind (filled-snoc c.fallbacks a.id)
+mark-spoiled (skip_fallback k) c = grind
+
+mark-rescued : (v : Vote) (c : Cell)
+    → (mark v c).rescued ≡ (c.rescued || is_skip_fallback (slot_of v) v)
+mark-rescued (notarize a) c = grind
+mark-rescued (skip k) c = grind
+mark-rescued (finalize k) c = grind
+mark-rescued (notar_fallback a) c = grind
+mark-rescued (skip_fallback k) c = grind
+
+mark-fallback : (v : Vote) (c : Cell) (b : Block) → b.slot ≡ slot_of v
+    → has (eqb b.id) (mark v c).fallbacks ≡ (has (eqb b.id) c.fallbacks || is_notar_fallback b v)
+mark-fallback (notarize a) c b e = grind_qf
+mark-fallback (skip k) c b e = grind_qf
+mark-fallback (finalize k) c b e = grind_qf
+mark-fallback (notar_fallback a) c b e = grind (has-snoc (eqb b.id) c.fallbacks a.id)
+mark-fallback (skip_fallback k) c b e = grind_qf
+
+mark-rest : (v : Vote) (c : Cell)
+    → ((mark v c).certified ≡ c.certified) × ((mark v c).ready ≡ c.ready)
+      × ((mark v c).shred ≡ c.shred)
+mark-rest (notarize a) c = (refl, refl, refl)
+mark-rest (skip k) c = (refl, refl, refl)
+mark-rest (finalize k) c = (refl, refl, refl)
+mark-rest (notar_fallback a) c = (refl, refl, refl)
+mark-rest (skip_fallback k) c = (refl, refl, refl)
+
+-- A vote says nothing of another slot.
+elsewhere : (v : Vote) (k : ℕ) → eqb k (slot_of v) ≡ false
+    → (opens k v ≡ false) × (is_skip k v ≡ false) × (is_finalize k v ≡ false)
+      × (spoils k v ≡ false) × (is_skip_fallback k v ≡ false)
+elsewhere (notarize a) k e = grind
+elsewhere (skip j) k e = grind
+elsewhere (finalize j) k e = grind
+elsewhere (notar_fallback a) k e = grind
+elsewhere (skip_fallback j) k e = grind
+
+elsewhere-block : (v : Vote) (b : Block) → eqb b.slot (slot_of v) ≡ false
+    → (is_notarize b v ≡ false) × (is_notar_fallback b v ≡ false)
+elsewhere-block (notarize a) b e = grind
+elsewhere-block (skip j) b e = grind
+elsewhere-block (finalize j) b e = grind
+elsewhere-block (notar_fallback a) b e = grind
+elsewhere-block (skip_fallback j) b e = grind
+
+-- Casting -----------------------------------------------------------------------------------------
+
+pub at-cast : (m : Voter) (v : Vote) (j : ℕ) → m.root ≤ slot_of v
+    → at (cast v m) j ≡ cond (eqb j (slot_of v)) (mark v (at m (slot_of v))) (at m j)
+at-cast m v j le = at-write m (slot_of v) j (mark v (at m (slot_of v))) le
+
+pub cast-other : (m : Voter) (v : Vote) (j : ℕ) → m.root ≤ slot_of v
+    → eqb j (slot_of v) ≡ false → at (cast v m) j ≡ at m j
+cast-other m v j le e = rw (at-cast m v j le, e) refl
+
+-- A query of the history, asked of the cell of one slot: it is enough to look at the vote's own slot,
+-- where the cell takes the vote in, and at the others, where the vote says nothing.
+one-more : (m : Voter) (v : Vote) (j : ℕ) (look : Cell → Bool) (test : Vote → Bool) (l : List Vote)
+    → m.root ≤ slot_of v
+    → look (at m j) ≡ has test l
+    → (j ≡ slot_of v → look (mark v (at m j)) ≡ (look (at m j) || test v))
+    → (eqb j (slot_of v) ≡ false → test v ≡ false)
+    → look (at (cast v m) j) ≡ has test (l ++ [ v ])
+one-more m v j look test l le old here there = go (eqb j (slot_of v)) refl
+  where
+    new : has test (l ++ [ v ]) ≡ (has test l || test v)
+    new = has-snoc test l v
+    go : (b : Bool) → eqb j (slot_of v) ≡ b → look (at (cast v m) j) ≡ has test (l ++ [ v ])
+    go true e =
+      let p : j ≡ slot_of v = grind in
+      let a : at (cast v m) j ≡ mark v (at m j) = rw (at-cast m v j le, e) (rw p refl) in
+      ap look a ∙ here p ∙ ap (λ x. x || test v) old ∙ sym new
+    go false e = ap look (cast-other m v j le e) ∙ old ∙ grind_qf only (new, there e)
+
+same-field : (m : Voter) (v : Vote) (j : ℕ) (look : Cell → Bool)
+    → m.root ≤ slot_of v → ((c : Cell) → look (mark v c) ≡ look c)
+    → look (at (cast v m) j) ≡ look (at m j)
+same-field m v j look le h = go (eqb j (slot_of v)) refl
+  where
+    go : (b : Bool) → eqb j (slot_of v) ≡ b → look (at (cast v m) j) ≡ look (at m j)
+    go true e =
+      let p : j ≡ slot_of v = grind in
+      let a : at (cast v m) j ≡ mark v (at m j) = rw (at-cast m v j le, e) (rw p refl) in
+      ap look a ∙ h (at m j)
+    go false e = ap look (cast-other m v j le e)
+
+pub core-cast : (m : Voter) (s : State) (v : Vote)
+    → Core m s
+    → m.root ≤ slot_of v
+    → (opens (slot_of v) v ≡ true → cell_voted (at m (slot_of v)) ≡ false)
+    → Core (cast v m) (S.cast_vote v s)
+core-cast m s v h le first = record {
+  root = h.root;
+  out = ap (λ l. l ++ [ v ]) h.out;
+  chosen = λ b. one-more m v b.slot (λ c. is c.chosen b.id) (is_notarize b) s.now.cast le (h.chosen b)
+    (λ e. mark-chosen v (at m b.slot) b e (λ o. rw e (first o)))
+    (λ e. (elsewhere-block v b e).0);
+  voted = λ k. one-more m v k cell_voted (opens k) s.now.cast le (h.voted k)
+    (λ e. rw e (mark-voted v (at m (slot_of v)))) (λ e. (elsewhere v k e).0);
+  skipped = λ k. one-more m v k (λ c. c.skipped) (is_skip k) s.now.cast le (h.skipped k)
+    (λ e. rw e (mark-skipped v (at m (slot_of v)))) (λ e. (elsewhere v k e).1);
+  final = λ k. one-more m v k (λ c. c.final) (is_finalize k) s.now.cast le (h.final k)
+    (λ e. rw e (mark-final v (at m (slot_of v)))) (λ e. (elsewhere v k e).2);
+  spoiled = λ k. one-more m v k cell_spoiled (spoils k) s.now.cast le (h.spoiled k)
+    (λ e. rw e (mark-spoiled v (at m (slot_of v)))) (λ e. (elsewhere v k e).3);
+  rescued = λ k. one-more m v k (λ c. c.rescued) (is_skip_fallback k) s.now.cast le (h.rescued k)
+    (λ e. rw e (mark-rescued v (at m (slot_of v)))) (λ e. (elsewhere v k e).4);
+  fallback = λ b. one-more m v b.slot (λ c. has (eqb b.id) c.fallbacks) (is_notar_fallback b)
+    s.now.cast le (h.fallback b)
+    (λ e. mark-fallback v (at m b.slot) b e) (λ e. (elsewhere-block v b e).1);
+  certified = λ b. same-field m v b.slot (λ c. has (eqb b.id) c.certified) le
+    (λ c. ap (has (eqb b.id)) (mark-rest v c).0) ∙ h.certified b;
+  ready = λ k p. same-field m v k (λ c. has (same p) c.ready) le
+    (λ c. ap (has (same p)) (mark-rest v c).1) ∙ h.ready k p;
+  shred = λ k. same-field m v k (λ c. c.shred) le (λ c. (mark-rest v c).2) ∙ h.shred k }
+
+-- Finalize and notarize ---------------------------------------------------------------------------
+
+pub final-test : (m : Voter) (s : State) (b : Block)
+    → Core m s → M.may_final b m ≡ S.may_finalize s.now b
+final-test m s b h = grind_qf only (h.chosen b, h.final b.slot, h.spoiled b.slot, h.certified b)
+
+pub core-final : (m : Voter) (s : State) (b : Block)
+    → Core m s → m.root ≤ b.slot → Core (M.try_final b m) (S.try_final b s)
+core-final m s b h le = rw (final-test m s b h) (go (S.may_finalize s.now b))
+  where
+    go : (t : Bool)
+        → Core (cond t (cast (finalize b.slot) m) m) (cond t (S.cast_vote (finalize b.slot) s) s)
+    go true = core-cast m s (finalize b.slot) h le (λ o. absurd grind_qf)
+    go false = h
+
+pub notar-test : (m : Voter) (s : State) (q : Held)
+    → Core m s → M.may_notar q m ≡ S.may_notarize s.now q.block q.parent
+notar-test m s q h =
+  grind_qf only (h.voted q.block.slot, h.ready q.block.slot q.parent, h.chosen q.parent)
+
+-- The waiting blocks of the specification are compared apart from the rest.
+pub core-pending : (m : Voter) (s : State) (ps qs : List Held)
+    → Core m s → Core (record m { pending = ps }) (record s { pending = qs })
+core-pending m s ps qs h = record {
+  root = h.root; out = h.out; chosen = h.chosen; voted = h.voted; skipped = h.skipped;
+  final = h.final; spoiled = h.spoiled; rescued = h.rescued; fallback = h.fallback;
+  certified = h.certified; ready = h.ready; shred = h.shred }
+
+pub core-notar : (m : Voter) (s : State) (q : Held)
+    → Core m s → m.root ≤ q.block.slot → Core (M.try_notar q m) (S.try_notar q s)
+core-notar m s q h le = go (M.may_notar q m) refl
+  where
+    k : ℕ
+    k = q.block.slot
+    go : (t : Bool) → M.may_notar q m ≡ t → Core (M.try_notar q m) (S.try_notar q s)
+    go true e = rw (← notar-test m s q h, e)
+      (core-final (cast (notarize q.block) m)
+        (S.drop_pending q.block.slot (S.cast_vote (notarize q.block) s)) q.block
+        (core-pending (cast (notarize q.block) m) (S.cast_vote (notarize q.block) s) m.pending _
+          (core-cast m s (notarize q.block) h le (λ o. grind_qf only (e))))
+        le)
+    go false e = rw (← notar-test m s q h, e) h
+
+pub core-each : {A : Type 0} (f : A → Voter → Voter) (g : A → State → State) (good : A → Type 0) (r : ℕ)
+    → ((x : A) (m : Voter) (s : State)
+        → good x → m.root ≡ r → Core m s → Core (f x m) (g x s) × ((f x m).root ≡ r))
+    → (xs : List A) (m : Voter) (s : State)
+    → All good xs → m.root ≡ r → Core m s
+    → Core (M.each f xs m) (S.each g xs s) × ((M.each f xs m).root ≡ r)
+core-each f g good r step [] m s a e h = (h, e)
+core-each f g good r step (x ∷ xs) m s a e h =
+  let n : Core (f x m) (g x s) × ((f x m).root ≡ r) = step x m s a.0 e h in
+  core-each f g good r step xs (f x m) (g x s) a.1 n.1 n.0

@@ -1,0 +1,347 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌%◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, inl, inr, length, ltb, not, take, true, ◌&&◌,
+    ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from RattleLanguage.Target use address_space
+from Rattle.core.specs.Lemmas.Auto use with_lists
+from Rattle.core.specs.Lemmas.Traits.CmpLists use list_eq_itself, same_if_list_eq
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from Rattle.voter.crate.proofs.Maps use
+    blocks-snoc, cells-drop, cells-length, cells-past, cells-set, cells-snoc, cells-there, numbers-length,
+    numbers-snoc, one-more, votes-snoc, waiting-snoc
+from Rattle.voter.crate.proofs.Numbers use number-eq
+from Rattle.voter.crate.proofs.Writes use
+    again-step, changed, differs, emptied, ended, found, grow-step, has-one, kept-end, kept-step, later-at, later-kept, later-put, later-snoc, new-certified, new-ready, none-shown,
+    place-found, place-known, place-step, replay-end, replay-step, same-at, same-both, try-step, votes-append, yielded,
+    shown, shows, stored, waiting-append
+from Rattle.voter.specs use
+    AllLater, Shows, block, blocks, cell, cells, events, mind, number, numbers, vote, voter, votes, waiting
+from native.List use elements, get_elem?, lengths, drop_of_length-le, replicate
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+use Rattle.voter.crate.needs as needs
+from Rattle.voter.types use Block, Cell, Event
+from votor_proofs.Waiting use notar-root
+use votor.Spec as S
+use votor_proofs.Mirror as M
+use votor_proofs.Theorem as T
+
+pub mod Maps
+pub mod Numbers
+pub mod Writes
+
+pub ruleset default_tactic = (with_lists, append-nil, append_assoc, blocks-snoc, cells-length, cells-set,
+    cells-snoc, numbers-length, numbers-snoc, votes-snoc, waiting-snoc)
+
+pub same_id-returns {𝓁} : needs.same_id-returns-goal {𝓁}
+same_id-returns known = go (eqb (number known.args.a.now) (number known.args.b.now)) refl
+  where
+    go : (b : Bool) → eqb (number known.args.a.now) (number known.args.b.now) ≡ b
+        → known.eq.result ≡ b
+    go true e =
+      let p : known.args.a.now ≡ known.args.b.now =
+        number-eq known.args.a.now known.args.b.now grind_qf in
+      grind (list_eq_itself, p, known.eq.ensures.value)
+    go false e = grind (same_if_list_eq, e, known.eq.ensures.value)
+
+pub impl-Cell-mark-returns {𝓁} : needs.impl-Cell-mark-returns-goal {𝓁}
+impl-Cell-mark-returns known = elim known.match-vote.branch [
+    inl way ↦ grind_qf
+  | inr (inl way) ↦ grind_qf
+  | inr (inr (inl way)) ↦ grind_qf
+  | inr (inr (inr (inl way))) ↦ grind (numbers-snoc)
+  | inr (inr (inr (inr way))) ↦ grind_qf ]
+
+pub impl-Voter-cell-returns {𝓁} : needs.impl-Voter-cell-returns-goal {𝓁}
+impl-Voter-cell-returns known =
+  shows known.args.self.now known.args.slot known.get.result known.if-slot-root.is known.get.ensures.value
+
+pub impl-Voter-grow-loop-self-preserved {𝓁} : needs.impl-Voter-grow-loop-self-preserved-goal {𝓁}
+impl-Voter-grow-loop-self-preserved known =
+  let i : _ = known.loop-self.invariant in
+  let n : length known.borrow-push_back.new ≡ suc (length known.loop-self.self-cells) =
+    grind (lengths, known.push_back.ensures.value) in
+  ( ap cells known.push_back.ensures.value
+      ∙ grow-step known.args.self.old.cells known.loop-self.self-cells known.blank.result i.0 i.1
+        known.blank.ensures.value
+      ∙ ap (λ (l : List Cell). cells known.args.self.old.cells ++ replicate (length l - length known.args.self.old.cells) M.blank)
+        (sym known.push_back.ensures.value)
+  , omega (n, i.1)
+  , inr (omega (n, known.loop-self-test.is, known.len.ensures.value)))
+
+pub impl-Voter-remember-returns {𝓁} : needs.impl-Voter-remember-returns-goal {𝓁}
+impl-Voter-remember-returns known =
+  let i : _ = known.index_mut-cells.ensures.value in
+  let v : S.Vote = vote known.args.vote.now in
+  let m : M.Voter = mind known.args.self.old in
+  let e : known.slot-slot.result ≡ S.slot_of v = known.slot-slot.ensures.value in
+  subst (λ k. mind known.args.self.new ≡ M.write k (M.mark v (M.at m k)) m) e
+    (changed known.args.self.old known.borrow-grow.new known.args.self.new known.slot-slot.result
+      known.index_mut-cells.result.old known.index_mut-cells.result.new known.borrow-index_mut.new
+      (M.mark v (M.at m known.slot-slot.result)) known.grow.ensures.value (subst (λ k. known.args.self.old.root ≤ k) (sym e) known.requires)
+      i.0 i.1 known.end-self (λ x. known.mark.ensures.value ∙ ap (M.mark v) x))
+
+pub impl-Voter-certify-returns {𝓁} : needs.impl-Voter-certify-returns-goal {𝓁}
+impl-Voter-certify-returns known =
+  let i : _ = known.index_mut-cells.ensures.value in
+  let b : S.Block = block known.args.block.now in
+  let m : M.Voter = mind known.args.self.old in
+  let old : M.Cell = M.at m b.slot in
+  changed known.args.self.old known.borrow-grow.new known.args.self.new known.args.block.now.slot
+      known.index_mut-cells.result.old known.index_mut-cells.result.new known.borrow-index_mut.new
+      (record old { certified = old.certified ++ [ b.id ] }) known.grow.ensures.value known.requires
+      i.0 i.1 known.end-self
+      (λ x. ap cell known.end-value
+        ∙ ap (λ l. record (cell known.index_mut-cells.result.old) { certified = l })
+          (ap numbers known.push.ensures.value ∙ numbers-snoc _ _)
+        ∙ ap (λ (c : M.Cell). record c { certified = c.certified ++ [ b.id ] }) x)
+    ∙ elim known.after-match-cell.branch [
+        inl way ↦ new-certified m b (cell way.in-Some.field-0.now)
+          (sym (subst (λ o. Shows old o) way.in-Some.is known.cell.ensures.value))
+          (sym way.has_id.ensures.value ∙ way.if-has_id.is)
+      | inr way ↦ new-certified m b M.blank
+          (sym (subst (λ o. Shows old o) way.in-None.is known.cell.ensures.value)) refl ]
+
+pub impl-Voter-prepare-returns {𝓁} : needs.impl-Voter-prepare-returns-goal {𝓁}
+impl-Voter-prepare-returns known =
+  let i : _ = known.index_mut-cells.ensures.value in
+  let p : S.Block = block known.args.parent.now in
+  let k : ℕ = known.args.slot in
+  let m : M.Voter = mind known.args.self.old in
+  let old : M.Cell = M.at m k in
+  changed known.args.self.old known.borrow-grow.new known.args.self.new k
+      known.index_mut-cells.result.old known.index_mut-cells.result.new known.borrow-index_mut.new
+      (record old { ready = old.ready ++ [ p ] }) known.grow.ensures.value known.requires
+      i.0 i.1 known.end-self
+      (λ x. ap cell known.end-value
+        ∙ ap (λ l. record (cell known.index_mut-cells.result.old) { ready = l })
+          (ap blocks known.push.ensures.value ∙ blocks-snoc _ _)
+        ∙ ap (λ (c : M.Cell). record c { ready = c.ready ++ [ p ] }) x)
+    ∙ elim known.after-match-cell.branch [
+        inl way ↦ new-ready m k p (cell way.in-Some.field-0.now)
+          (sym (subst (λ o. Shows old o) way.in-Some.is known.cell.ensures.value))
+          (sym way.has_block.ensures.value ∙ way.if-has_block.is)
+      | inr way ↦ new-ready m k p M.blank
+          (sym (subst (λ o. Shows old o) way.in-None.is known.cell.ensures.value)) refl ]
+
+pub impl-Voter-see_shred-returns {𝓁} : needs.impl-Voter-see_shred-returns-goal {𝓁}
+impl-Voter-see_shred-returns known =
+  let i : _ = known.index_mut-cells.ensures.value in
+  let k : ℕ = known.args.slot in
+  let m : M.Voter = mind known.args.self.old in
+  changed known.args.self.old known.borrow-grow.new known.args.self.new k
+    known.index_mut-cells.result.old known.index_mut-cells.result.new known.borrow-index_mut.new
+    (record (M.at m k) { shred = true }) known.grow.ensures.value known.requires
+    i.0 i.1 known.end-self
+    (λ x. ap cell known.end-value ∙ ap (λ (c : M.Cell). record c { shred = true }) x)
+
+pub impl-Voter-check_pending-try_notar-requires {𝓁} : needs.impl-Voter-check_pending-try_notar-requires-goal {𝓁}
+impl-Voter-check_pending-try_notar-requires known =
+  let i : _ = known.loop-i.invariant in
+  let l : known.args.self.old.root < known.element-value.value.0.slot =
+    later-at known.args.self.old.root known.args.self.old.pending known.loop-i.i known.element-value.value
+      known.ranges.self-invariant.later
+      (ap (λ p. get_elem? p known.loop-i.i) (sym i.1 ∙ sym known.deref-block.ensures.value) ∙ known.element-value.is) in
+  omega (l, i.3)
+
+pub impl-Voter-check_pending-loop-i-preserved {𝓁} : needs.impl-Voter-check_pending-loop-i-preserved-goal {𝓁}
+impl-Voter-check_pending-loop-i-preserved known =
+  let i : _ = known.loop-i.invariant in
+  let p : List (Block × Block) = known.args.self.old.pending in
+  let e : get_elem? p known.loop-i.i ≡ Some known.element-value.value =
+    ap (λ l. get_elem? l known.loop-i.i) (sym i.1 ∙ sym known.deref-block.ensures.value) ∙ known.element-value.is in
+  let next : (known.loop-i.i + 1) % address_space known.target ≡ known.loop-i.i + 1 = grind in
+  let t : _ = known.try_notar.ensures.value in
+  ( ap (λ n. M.each M.try_notar (waiting (drop n p)) (voter known.borrow-try_notar-2.new known.borrow-try_notar.new)) next
+      ∙ try-step p known.loop-i.i known.element-value.value _ _ e t ∙ i.0
+  , known.try_notar.ensures.waits ∙ i.1
+  , i.2
+  , ap (λ (m : M.Voter). m.root) t ∙ notar-root _ _ ∙ i.3)
+
+pub impl-Voter-check_pending-loop-q-preserved {𝓁} : needs.impl-Voter-check_pending-loop-q-preserved-goal {𝓁}
+impl-Voter-check_pending-loop-q-preserved known =
+  let i : _ = known.loop-q.invariant in
+  let x : Block × Block = known.in-Some.field-0 in
+  let y : known.loop-q.q-iterator ≡ known.in-Some.field-0 ∷ known.borrow-next.new =
+    yielded known.loop-q.q-iterator known.borrow-next.new known.next.result x known.next.ensures.value.lower
+      known.in-Some.is in
+  let a : AllLater known.loop-i.self.root (known.in-Some.field-0 ∷ known.borrow-next.new) =
+    subst (AllLater known.loop-i.self.root) y i.2 in
+  ( kept-step _ known.loop-q.self-pending known.if-not-voted.self-pending known.borrow-next.new x _
+      (ap (λ l. waiting known.loop-q.self-pending ++ S.keep (M.unvoted (mind known.loop-i.self)) (waiting l)) (sym y) ∙ i.0)
+      (elim known.if-not-voted.branch [
+          inl way ↦ inl (ap not (sym known.voted.ensures.value ∙ way.if-not-voted.is)
+            , way.self-pending-is ∙ way.push.ensures.value)
+        | inr way ↦ inr (ap not (sym known.voted.ensures.value ∙ way.if-not-voted.is), way.self-pending-is) ])
+  , later-kept known.loop-i.self.root known.loop-q.self-pending known.if-not-voted.self-pending x i.1 a.0
+      (elim known.if-not-voted.branch [
+          inl way ↦ inl (way.self-pending-is ∙ way.push.ensures.value)
+        | inr way ↦ inr way.self-pending-is ])
+  , a.1)
+
+pub impl-Voter-check_pending-returns {𝓁} : needs.impl-Voter-check_pending-returns-goal {𝓁}
+impl-Voter-check_pending-returns known =
+  let i : _ = known.loop-i.invariant in
+  let p : List (Block × Block) = known.args.self.old.pending in
+  let m : M.Voter = M.each M.try_notar (waiting p) (voter known.args.self.old known.args.out.old) in
+  let past : drop known.loop-i.i p ≡ [] = drop_of_length-le p (omega (i.2, known.loop-i-test.is)) in
+  let same : voter known.loop-i.self known.loop-i.out ≡ m =
+    ap (λ l. M.each M.try_notar (waiting l) (voter known.loop-i.self known.loop-i.out)) (sym past) ∙ i.0 in
+  let j : _ = known.loop-q.invariant in
+  let over : known.loop-q.q-iterator ≡ [] =
+    ended known.loop-q.q-iterator known.borrow-next.new known.next.result known.next.ensures.value.lower
+      known.in-None.is in
+  ap (λ o. voter known.args.self.new o) known.end-out
+    ∙ ap (λ v. voter v known.loop-i.out) known.end-self
+    ∙ ap (λ l. record (voter known.loop-i.self known.loop-i.out) { pending = l })
+      (kept-end _ known.loop-q.self-pending known.loop-q.q-iterator _ j.0 over)
+    ∙ ap (λ (t : M.Voter). record t { pending = S.keep (M.unvoted t) (waiting p) }) same
+
+pub impl-Voter-wait-returns-then-same_block {𝓁} : needs.impl-Voter-wait-returns-then-same_block-goal {𝓁}
+impl-Voter-wait-returns-then-same_block known =
+  let all : List (Block × Block) = known.args.self.old.pending in
+  let i : _ = known.loop-at.invariant in
+  let q : S.Held = S.held (block known.args.block) (block known.args.parent) in
+  let d : _ ≡ known.args.self.old.pending = known.deref.ensures.value in
+  let e : get_elem? all known.loop-at.at ≡ Some known.element-value.value =
+    ap (λ l. get_elem? l known.loop-at.at) (sym d) ∙ known.element-value.is in
+  ap mind known.end-self
+    ∙ ap (λ l. record (mind known.args.self.old) { pending = l })
+      (sym (place-known q all known.loop-at.at known.element-value.value e known.if-slot-slot.is 
+        (same-both known.args.block known.args.parent known.element-value.value known.element-value-2.value
+            known.element-value-3.value known.same_block.result known.same_block-then-same_block.result
+            (same-at all _ known.loop-at.at _ _ e known.deref-then-slot-slot.ensures.value known.element-value-2.is)
+            (same-at all _ known.loop-at.at _ _ e known.deref-then-same_block.ensures.value known.element-value-3.is)
+            known.same_block.ensures.value known.same_block-then-same_block.ensures.value
+          ∙ grind_qf only (known.if-same_block.is, known.if-same_block-then-same_block.is))) ∙ sym i.1)
+
+pub impl-Voter-wait-loop-at-preserved {𝓁} : needs.impl-Voter-wait-loop-at-preserved-goal {𝓁}
+impl-Voter-wait-loop-at-preserved known =
+  let all : List (Block × Block) = known.args.self.old.pending in
+  let i : _ = known.loop-at.invariant in
+  let q : S.Held = S.held (block known.args.block) (block known.args.parent) in
+  let d : _ ≡ known.args.self.old.pending = known.deref.ensures.value in
+  let e : get_elem? all known.loop-at.at ≡ Some known.element-value.value =
+    ap (λ l. get_elem? l known.loop-at.at) (sym d) ∙ known.element-value.is in
+  ( grind only (known.at.is, known.if-at-len.is, known.len.ensures.value)
+  , i.1 ∙ place-step q all known.loop-at.at known.element-value.value e known.if-slot-slot.is 
+        (elim known.not-then-same_block.branch [
+            inl way ↦ differs known.args.block known.args.parent known.element-value.value
+              known.element-value-2.value known.same_block.result
+              (same-at all _ known.loop-at.at _ _ e known.deref-then-slot-slot.ensures.value known.element-value-2.is)
+              known.same_block.ensures.value way.if-same_block.is
+          | inr way ↦ same-both known.args.block known.args.parent known.element-value.value
+                known.element-value-2.value way.element-value-3.value known.same_block.result
+                way.same_block-then-same_block.result
+                (same-at all _ known.loop-at.at _ _ e known.deref-then-slot-slot.ensures.value known.element-value-2.is)
+                (same-at all _ known.loop-at.at _ _ e way.deref-then-same_block.ensures.value way.element-value-3.is)
+                known.same_block.ensures.value way.same_block-then-same_block.ensures.value
+              ∙ grind_qf only (way.if-same_block-then-same_block.is, way.if-same_block.is) ])
+      ∙ ap (λ n. waiting (take n all) ++ M.insert_once q (waiting (drop n all))) (sym known.at.is))
+
+pub impl-Voter-wait-invariant_of-self {𝓁} : needs.impl-Voter-wait-invariant_of-self-goal {𝓁}
+impl-Voter-wait-invariant_of-self known = record {
+  fits = known.ranges.self-invariant.fits;
+  later = subst (AllLater known.args.self.old.root) (sym known.insert.ensures.value)
+    (later-put known.args.self.old.root known.loop-at.at known.args.self.old.pending
+      (known.args.block , known.args.parent) known.ranges.self-invariant.later known.requires) }
+
+pub impl-Voter-wait-returns {𝓁} : needs.impl-Voter-wait-returns-goal {𝓁}
+impl-Voter-wait-returns known =
+  let all : List (Block × Block) = known.args.self.old.pending in
+  let i : _ = known.loop-at.invariant in
+  ap mind known.end-self
+    ∙ ap (λ l. record (mind known.args.self.old) { pending = l })
+      (ap waiting known.insert.ensures.value
+        ∙ sym (place-found known.args.block known.args.parent all known.loop-at.at
+          (elim known.not-then-at-len.branch [
+              inl way ↦ inl (omega (way.if-at-len.is, known.len.ensures.value))
+            | inr way ↦ inr (way.element-value.value
+                , ap (λ l. get_elem? l known.loop-at.at) (sym way.deref.ensures.value) ∙ way.element-value.is
+                , way.if-slot-slot.is) ]))
+        ∙ sym i.1)
+
+pub impl-Voter-set_root-loop-q-preserved {𝓁} : needs.impl-Voter-set_root-loop-q-preserved-goal {𝓁}
+impl-Voter-set_root-loop-q-preserved known =
+  let i : _ = known.loop-q.invariant in
+  let x : Block × Block = known.in-Some.field-0 in
+  let y : known.loop-q.q-iterator ≡ known.in-Some.field-0 ∷ known.borrow-next.new =
+    yielded known.loop-q.q-iterator known.borrow-next.new known.next.result x known.next.ensures.value.lower
+      known.in-Some.is in
+  let f : S.Held → Bool = λ q. ltb known.args.root q.block.slot in
+  ( kept-step f known.loop-q.self-pending known.if-slot-root.self-pending known.borrow-next.new x _
+      (ap (λ l. waiting known.loop-q.self-pending ++ S.keep (λ (q : S.Held). ltb known.args.root q.block.slot) (waiting l)) (sym y) ∙ i.0)
+      (elim known.if-slot-root.branch [
+          inl way ↦ inl (grind (way.if-slot-root.is), way.self-pending-is ∙ way.push.ensures.value)
+        | inr way ↦ inr (grind (way.if-slot-root.is), way.self-pending-is) ])
+  , elim known.if-slot-root.branch [
+        inl way ↦ later-kept known.args.root known.loop-q.self-pending known.if-slot-root.self-pending x i.1
+          way.if-slot-root.is (inl (way.self-pending-is ∙ way.push.ensures.value))
+      | inr way ↦ subst (AllLater known.args.root) (sym way.self-pending-is) i.1 ])
+
+pub impl-Voter-set_root-returns {𝓁} : needs.impl-Voter-set_root-returns-goal {𝓁}
+impl-Voter-set_root-returns known =
+  let i : _ = known.loop-q.invariant in
+  let j : _ = known.loop-gone.invariant in
+  let far : ℕ = known.args.root - known.args.self.old.root in
+  let over : known.loop-q.q-iterator ≡ [] =
+    ended known.loop-q.q-iterator known.borrow-next.new known.next.result known.next.ensures.value.lower
+      known.in-None.is in
+  let c : cells known.loop-gone.self-cells ≡ drop far (cells known.args.self.old.cells) =
+    emptied known.loop-gone.self-cells known.args.self.old.cells known.loop-gone.gone far j.1
+      (elim known.not-then-gone-gt0.branch [
+          inl way ↦ inl (omega way.if-gone-gt0.is)
+        | inr way ↦ inr (grind (way.is_empty.ensures.value, way.if-not-is_empty.is)) ]) in
+  ap mind known.end-self
+    ∙ ap (λ l. record { root = known.args.root; cells = cells known.loop-gone.self-cells; pending = l; out = [] })
+      (kept-end _ known.loop-q.self-pending known.loop-q.q-iterator _ i.0 over)
+    ∙ ap (λ l. record {
+        root = known.args.root; cells = l;
+        pending = S.keep (λ (q : S.Held). ltb known.args.root q.block.slot) (waiting known.args.self.old.pending);
+        out = [] }) c
+
+pub impl-Voter-on_standstill-loop-i-preserved {𝓁} : needs.impl-Voter-on_standstill-loop-i-preserved-goal {𝓁}
+impl-Voter-on_standstill-loop-i-preserved known =
+  let i : _ = known.loop-i.invariant in
+  let cs : List Cell = known.args.self.now.cells in
+  let k : ℕ = known.args.self.now.root in
+  let after : ℕ = known.args.after in
+  let all : List S.Vote = votes known.args.out.old ++ M.votes_after after k (cells cs) in
+  let next : (known.loop-i.i + 1) % address_space known.target ≡ known.loop-i.i + 1 = grind in
+  let one : (x : Cell) × (get_elem? cs known.loop-i.i ≡ Some x) =
+    has-one cs known.loop-i.i (omega (i.0, known.loop-i-test.is)) in
+  ( i.0
+  , ap (λ n. votes known.if-slot-after.out ++ M.votes_after after (k + n) (cells (drop n cs))) next
+    ∙ elim known.if-slot-after.branch [
+        inl way ↦ again-step cs known.loop-i.i way.index-cells.result.now after k
+          (votes known.loop-i.out) (votes known.if-slot-after.out) all way.index-cells.ensures.value i.1
+          (inl (omega (way.if-slot-after.is, known.slot.is)
+            , ap votes way.out-is ∙ way.cell_votes.ensures.value
+              ∙ ap (λ n. votes known.loop-i.out ++ M.cell_votes n (cell way.index-cells.result.now)) known.slot.is))
+      | inr way ↦ again-step cs known.loop-i.i one.0 after k
+          (votes known.loop-i.out) (votes known.if-slot-after.out) all one.1 i.1
+          (inr (omega (way.if-slot-after.is, known.slot.is), ap votes way.out-is)) ])
+
+pub replay-loop-event-preserved {𝓁} : needs.replay-loop-event-preserved-goal {𝓁}
+replay-loop-event-preserved known =
+  let i : _ = known.loop-event.invariant in
+  let e : Event = known.in-Some.field-0 in
+  let all : List S.Vote = T.sent (T.start (block known.args.genesis)) (events known.args.events) in
+  let y : known.loop-event.event-iterator ≡ known.in-Some.field-0 ∷ known.borrow-next.new =
+    yielded known.loop-event.event-iterator known.borrow-next.new known.next.result e
+      known.next.ensures.value.lower known.in-Some.is in
+  replay-step known.loop-event.voter known.borrow-handle-2.new known.loop-event.votes known.new-out.result
+    known.borrow-handle.new known.borrow-append-2.new e known.borrow-next.new all
+    (ap (λ l. votes known.loop-event.votes ++ T.sent (mind known.loop-event.voter) (events l)) (sym y) ∙ i)
+    (ap votes known.new-out.ensures.value) known.handle.ensures.value
+    (ap votes known.append.ensures.elements ∙ votes-append known.loop-event.votes known.borrow-handle.new)
+
+pub replay-returns {𝓁} : needs.replay-returns-goal {𝓁}
+replay-returns known =
+  replay-end known.loop-event.voter known.loop-event.votes (block known.args.genesis)
+    known.loop-event.event-iterator known.args.events known.loop-event.invariant
+    (ended known.loop-event.event-iterator known.borrow-next.new known.next.result
+      known.next.ensures.value.lower known.in-None.is)

@@ -1,0 +1,8 @@
+load("@rattle//bazel:antt.bzl", "antt_library")
+
+antt_library(
+    name = "mirror",
+    folder = "votor_proofs",
+    jobs = 4,
+    deps = ["//logic/rules"],
+)

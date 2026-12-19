@@ -4,7 +4,7 @@
 
 A Solana voting core built to never vote against itself.
 
-Rattlevote covers the decisions of Votor, the voting part of Solana's Alpenglow consensus: an event goes in, votes come out. Its rules are written in [AnTT](https://github.com/anthropics/rattle), the proof language of the Rattle project, and proved never to contradict themselves, even when the power fails. A Rust program follows those rules and keeps its votes in a crash-safe journal.
+Rattlevote covers the decisions of Votor, the voting part of Solana's Alpenglow consensus: an event goes in, votes come out. Its rules are written in [AnTT](https://github.com/anthropics/rattle), the proof language of the Rattle project, and proved never to contradict themselves, even when the power fails. A program proved to follow those rules keeps its votes in a crash-safe journal.
 
 **This is research code. It is not a validator, it has not been audited, and it must not run on mainnet.**
 
@@ -25,15 +25,22 @@ The same three promises hold through crashes, power cuts and lost records, as lo
 
 The statements are in [`specs/Guard.antt`](specs/Guard.antt) and [`specs/Crash.antt`](specs/Crash.antt), the proofs in [`proofs/`](proofs).
 
+**The voter follows its rules.** The program that turns events into votes is proved to send, for any genesis block and any sequence of events it listens to, the votes of the specification: same votes, and in the same order as long as no old votes are asked for again. It is also proved never to panic, never to overflow and always to finish. The code and its contracts are in [`core/voter/src/lib.rt`](core/voter/src/lib.rt) (see `replay` and `handle`), the mathematical side in [`proofs/Theorem.antt`](proofs/Theorem.antt).
+
+What that statement leaves out:
+
+- Events about slots that are settled, or 100,000 slots or more past the root, are ignored. The comparison is with the specification given the other events. To ignore an event is always safe.
+- [`core/src/voter.rs`](core/src/voter.rs), which cargo compiles, is made from the proved file by [`core/voter/to_rust.py`](core/voter/to_rust.py), which removes the contracts. That script and `rustc` are not part of the proof.
+- The journal and the restart from it, see below.
+
 ## What is tested, not proved
 
-Rattle compiles the program in [`core/`](core) unchanged and proves that it is memory safe: no undefined behavior, for any input. That relies on the parts that [Rattle asks you to trust](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md), and on a prebuilt compiler whose hash several people reproduced, but which we have not built ourselves yet.
-
-**The program is not proved to match the rules.** That is the next step. So far:
+**The journal, and the restart of the program from it, are not proved to match the rules.** Rattle compiles the whole of [`core/`](core) and proves that it is memory safe: no undefined behavior, for any input. All of this relies on the parts that [Rattle asks you to trust](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md), and on a prebuilt compiler whose hash several people reproduced, but which we have not built ourselves yet.
 
 | Test | Result |
 |---|---|
-| Against the real `agave-votor` 4.3.2 | 134,400 random scenarios, over 2 million votes, 0 differences |
+| Against the real `agave-votor` 4.3.2 | 16,800 random scenarios with the proved program, 0 differences (and 134,400 with the version before it) |
+| Faults planted on purpose | 10 in the program, all refused by the proof |
 | Against a transcription of the specification | 100,000 random scenarios, 0 differences |
 | Simulated power cuts | About 770, no contradictory vote |
 
@@ -70,6 +77,12 @@ The program, with Rattle, on x86-64 Linux with `rattle` beside this repository a
 cd core && bazel run //tests/common:check -- 20000 100
 ```
 
+The proof that the voter follows its rules, on the same machine:
+
+```bash
+cd core && bazel build //voter:voter && python3 voter/to_rust.py --check
+```
+
 The comparison with Agave is explained in [`compare/README.md`](compare/README.md).
 
 ## What is where
@@ -80,6 +93,7 @@ The comparison with Agave is explained in [`compare/README.md`](compare/README.m
 | [`specs/`](specs) | The rules and the theorem statements, in AnTT |
 | [`proofs/`](proofs) | The proofs, in AnTT |
 | [`core/`](core) | The voter and its journal, in Rust, with no dependencies |
+| [`core/voter/`](core/voter) | The voter with its contracts, and the proof that it follows the rules |
 | [`compare/`](compare) | The comparison with Agave: method, results, timings |
 
 ## License and credits

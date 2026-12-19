@@ -6,3 +6,10 @@ pub mod Steps
 pub mod Events
 pub mod Guard
 pub mod Crash
+pub mod Mirror
+pub mod Agree
+pub mod Waiting
+pub mod Same
+pub mod Program
+pub mod Follow
+pub mod Theorem

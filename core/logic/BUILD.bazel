@@ -1,0 +1,10 @@
+load("@rattle//bazel:proofs.bzl", "rattle_logic")
+
+rattle_logic(
+    name = "logic",
+    libraries = {
+        "//logic/rules": "votor",
+        "//logic/mirror": "votor_proofs",
+    },
+    visibility = ["//visibility:public"],
+)

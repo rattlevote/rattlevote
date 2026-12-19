@@ -1,0 +1,239 @@
+-- The theorem that the rest was for: from the same start, and for any events, the program's mirror
+-- sends the votes of the specification.
+
+from Prim.Native.Nat use zero, ℕ, ◌-◌
+from native.Bool use eqb
+from native.Nat use le_refl
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, Mem, Subset, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from votor.Spec use
+    Block, Event, History, State, Vote, finalize, first_shred, has, leader_timeout, notar_fallback,
+    notarize, notarized, parent_ready, replayed, restart, rooted, safe_to_notar, safe_to_skip, skip,
+    skip_fallback, standstill, timeout
+from votor.Guard use FinalizeAlone, NotarizeOrSkip, OneNotarize
+from votor_proofs.Agree use Core
+from votor_proofs.Follow use
+    SameVotes, full-react, has-app, heard, is_standstill, is_vote, is_vote-eq, is_vote-self,
+    same-again, unheard
+from votor_proofs.Lists use has-true, has-witness
+from votor_proofs.Mirror use Cell, Voter, at, blank, cast, cell_voted
+from votor_proofs.Same use Full, certify, full-cast, full-certified
+use votor.Spec as S
+use votor_proofs.Guard as G
+use votor_proofs.Mirror as M
+
+abbrev pub step : Voter → Event → Voter × List Vote
+step m e = let t : Voter = M.react e (record m { out = [] }) in (t, t.out)
+
+abbrev pub sent : Voter → List Event → List Vote
+sent m [] = []
+sent m (e ∷ es) = (step m e).1 ++ sent (step m e).0 es
+
+-- The events that the program listens to.
+abbrev pub listened : Voter → List Event → List Event
+listened m [] = []
+listened m (e ∷ es) = cond (heard e m) (e ∷ listened (step m e).0 es) (listened (step m e).0 es)
+
+-- The program before its first event: `Voter::blank`, then two facts learned.
+abbrev pub empty : Block → Voter
+empty g = record { root = g.slot; cells = []; pending = []; out = [] }
+
+abbrev pub start : Block → Voter
+start g = record (M.learn_certified g (cast (notarize g) (empty g))) { out = [] }
+
+-- The same start --------------------------------------------------------------------------------------
+
+abbrev nothing : Block → State
+nothing g =
+  let h : History = record { root = g.slot; cast = []; certified = []; ready = [] } in
+  record { now = h; disk = h; pending = []; shreds = []; out = [] }
+
+both-blank : (x : Bool) → cond x blank blank ≡ blank
+both-blank true = refl
+both-blank false = refl
+
+b-at : (g : Block) (k : ℕ) → at (empty g) k ≡ blank
+b-at g k = both-blank _
+
+from-empty : (g : Block) → Full (empty g) (nothing g)
+from-empty g = record {
+  core = record {
+    root = refl; out = refl;
+    chosen = λ b. rw (b-at g b.slot) refl;
+    voted = λ k. rw (b-at g k) refl;
+    skipped = λ k. rw (b-at g k) refl;
+    final = λ k. rw (b-at g k) refl;
+    spoiled = λ k. rw (b-at g k) refl;
+    rescued = λ k. rw (b-at g k) refl;
+    fallback = λ b. rw (b-at g b.slot) refl;
+    certified = λ b. rw (b-at g b.slot) refl;
+    ready = λ k p. rw (b-at g k) refl;
+    shred = λ k. rw (b-at g k) refl };
+  waiting = refl; mine = tt; theirs = tt }
+
+-- Full says nothing of the disk, and stays true when the votes of the last event are put away.
+put-away : (m : Voter) (s : State) (d : History)
+    → Full m s → Full (record m { out = [] }) (record s { disk = d; out = [] })
+put-away m s d h = record {
+  core = record {
+    root = h.core.root; out = refl; chosen = h.core.chosen; voted = h.core.voted;
+    skipped = h.core.skipped; final = h.core.final; spoiled = h.core.spoiled;
+    rescued = h.core.rescued; fallback = h.core.fallback; certified = h.core.certified;
+    ready = h.core.ready; shred = h.core.shred };
+  waiting = h.waiting; mine = h.mine; theirs = h.theirs }
+
+same-start : (g : Block) → Full (start g) (S.start g)
+same-start g =
+  let a : Full (cast (notarize g) (empty g)) (S.cast_vote (notarize g) (nothing g)) =
+    full-cast (empty g) (nothing g) (notarize g) (from-empty g) (le_refl g.slot)
+      (λ o. ap cell_voted (b-at g g.slot)) in
+  put-away _ _ (S.start_history g)
+    (full-certified (cast (notarize g) (empty g)) (S.cast_vote (notarize g) (nothing g)) g a (le_refl g.slot))
+
+-- One event -------------------------------------------------------------------------------------------
+
+-- Both know the same, whatever they last sent.
+abbrev Knows : Voter → State → Type 0
+Knows m s = Full (record m { out = [] }) (record s { out = [] })
+
+quiet-mirror : (c : Bool) (m : Voter) (l : List Vote)
+    → record (cond c m (record m { out = l })) { out = [] } ≡ record m { out = [] }
+quiet-mirror true m l = refl
+quiet-mirror false m l = refl
+
+quiet-spec : (c : Bool) (s : State) (l : List Vote)
+    → record (cond c s (record s { out = l })) { out = [] } ≡ record s { out = [] }
+quiet-spec true s l = refl
+quiet-spec false s l = refl
+
+heard-out : (e : Event) (m : Voter) → heard e (record m { out = [] }) ≡ heard e m
+heard-out (replayed b p) m = refl
+heard-out (notarized b) m = refl
+heard-out (parent_ready k p) m = refl
+heard-out (timeout k) m = refl
+heard-out (leader_timeout k) m = refl
+heard-out (first_shred k) m = refl
+heard-out (safe_to_notar b) m = refl
+heard-out (safe_to_skip k) m = refl
+heard-out (standstill k) m = refl
+heard-out (rooted r) m = refl
+heard-out restart m = refl
+
+abbrev Alike-step : Event → Voter → State → Type 0
+Alike-step e m s =
+  Knows (step m e).0 (S.step s e).0 × SameVotes (step m e).1 (S.step s e).1
+    × (is_standstill e ≡ false → (step m e).1 ≡ (S.step s e).1)
+
+most-steps : (e : Event) (m : Voter) (s : State)
+    → Knows m s → heard e m ≡ true → is_standstill e ≡ false → Alike-step e m s
+most-steps e m s h c n =
+  let f : Full (M.react e (record m { out = [] })) (S.react e (record s { out = [] })) =
+    full-react e (record m { out = [] }) (record s { out = [] }) h (heard-out e m ∙ c) n in
+  (put-away _ _ _ f, (λ v. ap (has (is_vote v)) f.core.out), λ o. f.core.out)
+
+one-step : (e : Event) (m : Voter) (s : State) → Knows m s → heard e m ≡ true → Alike-step e m s
+one-step (standstill k) m s h c =
+  (subst (λ x. Full x (record (S.step s (standstill k)).0 { out = [] })) (sym (quiet-mirror _ _ _))
+      (subst (λ y. Full (record m { out = [] }) y) (sym (quiet-spec _ _ _)) h),
+    same-again (record m { out = [] }) (record s { out = [] }) k h.core refl refl,
+    λ o. absurd grind_qf)
+one-step (replayed b p) m s h c = most-steps (replayed b p) m s h c refl
+one-step (notarized b) m s h c = most-steps (notarized b) m s h c refl
+one-step (parent_ready k p) m s h c = most-steps (parent_ready k p) m s h c refl
+one-step (timeout k) m s h c = most-steps (timeout k) m s h c refl
+one-step (leader_timeout k) m s h c = most-steps (leader_timeout k) m s h c refl
+one-step (first_shred k) m s h c = most-steps (first_shred k) m s h c refl
+one-step (safe_to_notar b) m s h c = most-steps (safe_to_notar b) m s h c refl
+one-step (safe_to_skip k) m s h c = most-steps (safe_to_skip k) m s h c refl
+one-step (rooted r) m s h c = most-steps (rooted r) m s h c refl
+one-step restart m s h c = absurd grind_qf
+
+-- All of them -----------------------------------------------------------------------------------------
+
+unheard-step : (e : Event) (m : Voter)
+    → heard e m ≡ false → ((step m e).0 ≡ record m { out = [] }) × ((step m e).1 ≡ [])
+unheard-step e m c =
+  let u : _ ≡ _ = unheard e (record m { out = [] }) (heard-out e m ∙ c) in (u, ap (λ t. t.out) u)
+
+same-from : (es : List Event) (m : Voter) (s : State)
+    → Knows m s → SameVotes (sent m es) (S.sent s (listened m es))
+same-from [] m s h v = refl
+same-from (e ∷ es) m s h v = go (heard e m) refl (same-from es (step m e).0)
+  where
+    go : (x : Bool) → heard e m ≡ x
+        → ((u : State) → Knows (step m e).0 u
+            → SameVotes (sent (step m e).0 es) (S.sent u (listened (step m e).0 es)))
+        → has (is_vote v) (sent m (e ∷ es)) ≡ has (is_vote v) (S.sent s (listened m (e ∷ es)))
+    go true c rest =
+      let o : Alike-step e m s = one-step e m s h c in
+      has-app (is_vote v) (step m e).1 (sent (step m e).0 es)
+        ∙ ap (λ x. x || has (is_vote v) (sent (step m e).0 es)) (o.1 v)
+        ∙ ap (λ x. has (is_vote v) (S.step s e).1 || x) (rest (S.step s e).0 o.0 v)
+        ∙ sym (has-app (is_vote v) (S.step s e).1 (S.sent (S.step s e).0 (listened (step m e).0 es)))
+        ∙ ap (λ x. has (is_vote v) (S.sent s (cond x (e ∷ listened (step m e).0 es) (listened (step m e).0 es))))
+          (sym c)
+    go false c rest =
+      let u : ((step m e).0 ≡ record m { out = [] }) × ((step m e).1 ≡ []) = unheard-step e m c in
+      ap (λ l. has (is_vote v) (l ++ sent (step m e).0 es)) u.1
+        ∙ rest s (subst (λ x. Full (record x { out = [] }) (record s { out = [] })) (sym u.0) h) v
+        ∙ ap (λ x. has (is_vote v) (S.sent s (cond x (e ∷ listened (step m e).0 es) (listened (step m e).0 es))))
+          (sym c)
+
+-- [Follows] For any start and any events, the program's mirror sends the votes that the rules
+-- send for the events that the program listens to: no vote more, and no vote less.
+pub follows : (g : Block) (es : List Event)
+    → SameVotes (sent (start g) es) (S.sent (S.start g) (listened (start g) es))
+follows g es = same-from es (start g) (S.start g) (same-start g)
+
+-- [Follows, in order] Outside standstills, also in the same order.
+exact-from : (es : List Event) (m : Voter) (s : State)
+    → Knows m s → has is_standstill es ≡ false → sent m es ≡ S.sent s (listened m es)
+exact-from [] m s h n = refl
+exact-from (e ∷ es) m s h n = go (heard e m) refl (λ u k. exact-from es (step m e).0 u k grind_qf)
+  where
+    go : (x : Bool) → heard e m ≡ x
+        → ((u : State) → Knows (step m e).0 u
+            → sent (step m e).0 es ≡ S.sent u (listened (step m e).0 es))
+        → sent m (e ∷ es) ≡ S.sent s (listened m (e ∷ es))
+    go true c rest =
+      let o : Alike-step e m s = one-step e m s h c in
+      ap (λ l. l ++ sent (step m e).0 es) (o.2 grind_qf)
+        ∙ ap (λ l. (S.step s e).1 ++ l) (rest (S.step s e).0 o.0)
+        ∙ ap (λ x. S.sent s (cond x (e ∷ listened (step m e).0 es) (listened (step m e).0 es))) (sym c)
+    go false c rest =
+      let u : ((step m e).0 ≡ record m { out = [] }) × ((step m e).1 ≡ []) = unheard-step e m c in
+      ap (λ l. l ++ sent (step m e).0 es) u.1
+        ∙ rest s (subst (λ x. Full (record x { out = [] }) (record s { out = [] })) (sym u.0) h)
+        ∙ ap (λ x. S.sent s (cond x (e ∷ listened (step m e).0 es) (listened (step m e).0 es))) (sym c)
+
+pub follows-in-order : (g : Block) (es : List Event)
+    → has is_standstill es ≡ false
+    → sent (start g) es ≡ S.sent (S.start g) (listened (start g) es)
+follows-in-order g es n = exact-from es (start g) (S.start g) (same-start g) n
+
+-- So what was proved of the rules is true of the program's mirror -----------------------------------------
+
+back : (l k : List Vote) → SameVotes l k → Subset l k
+back l k h v m =
+  let t : has (is_vote v) k ≡ true = sym (h v) ∙ has-true (is_vote v) l v m (is_vote-self v) in
+  let w : (x : Vote) × Mem x k × (is_vote v x ≡ true) = has-witness (is_vote v) k t in
+  subst (λ x. Mem x k) (is_vote-eq v w.0 w.2) w.1
+
+pub theorem1 : (g : Block) (es : List Event) → OneNotarize (sent (start g) es)
+theorem1 g es a b x y =
+  let i : _ = back _ _ (follows g es) in
+  G.theorem1 g (listened (start g) es) a b (i (notarize a) x) (i (notarize b) y)
+
+pub theorem2 : (g : Block) (es : List Event) → NotarizeOrSkip (sent (start g) es)
+theorem2 g es b x y =
+  let i : _ = back _ _ (follows g es) in
+  G.theorem2 g (listened (start g) es) b (i (notarize b) x) (i (skip b.slot) y)
+
+pub theorem3 : (g : Block) (es : List Event) → FinalizeAlone (sent (start g) es)
+theorem3 g es k x =
+  let i : _ = back _ _ (follows g es) in
+  let t : _ = G.theorem3 g (listened (start g) es) k (i (finalize k) x) in
+  ((λ y. t.0 (i (skip k) y)), (λ y. t.1 (i (skip_fallback k) y)),
+    λ b e y. t.2 b e (i (notar_fallback b) y))

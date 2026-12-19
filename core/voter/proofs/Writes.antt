@@ -1,0 +1,306 @@
+-- Changing one cell, and the blocks that wait.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, not, take, true,
+    ◌&&◌, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Sequences.Slice use Gets
+from Rattle.core.specs.Traits.Iterator use YieldsFirst
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from Rattle.voter.crate.proofs.Maps use
+    blocks-snoc, cells-drop, cells-past, cells-set, cells-snoc, cells-there, numbers-snoc, one-more,
+    waiting-snoc
+from Rattle.voter.specs use
+    AllLater, Shows, block, blocks, cell, cells, event, events, grown, mind, number, numbers, vote,
+    voter, votes, votes_by_the_rules, waiting
+from Rattle.voter.types use Block, Cell, Event, Vote, Voter
+from native.List use drop_of_length-le, elements, get_elem?, get_or, lengths, replicate, set
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from votor.Spec use Held, held, keep
+from votor_proofs.Agree use get-grown
+from votor_proofs.Follow use SameVotes
+use votor.Spec as S
+use votor_proofs.Mirror as M
+use votor_proofs.Theorem as T
+
+pub shown : (v : Voter) (k : ℕ) (x : Cell)
+    → v.root ≤ k → get_elem? v.cells (k - v.root) ≡ Some x → cell x ≡ M.at (mind v) k
+shown v k x le e =
+  let l : ltb k v.root ≡ false = grind in
+  let c : _ ≡ _ = cells-there v.cells (k - v.root) x e in grind_qf only (l, c)
+
+pub none-shown : (v : Voter) (k : ℕ)
+    → v.root ≤ k → length v.cells ≤ k - v.root → M.blank ≡ M.at (mind v) k
+none-shown v k le e =
+  let l : ltb k v.root ≡ false = grind in
+  let c : _ ≡ _ = cells-past v.cells (k - v.root) e in grind_qf only (l, c)
+
+pub found : (v w : Voter) (k : ℕ) (x : Cell)
+    → mind w ≡ grown k (mind v) → v.root ≤ k
+    → get_elem? w.cells (k - w.root) ≡ Some x → cell x ≡ M.at (mind v) k
+found v w k x g le e =
+  let r : w.root ≡ v.root = ap (λ m. m.root) g in
+  let l : ltb k v.root ≡ false = grind in
+  let c : get_or (cells w.cells) (k - v.root) M.blank ≡ cell x =
+    cells-there w.cells (k - v.root) x (ap (λ n. get_elem? w.cells (k - n)) (sym r) ∙ e) in
+  let d : cells w.cells ≡ (grown k (mind v)).cells = ap (λ m. m.cells) g in
+  let h : _ ≡ _ = get-grown (cells v.cells) (suc (k - v.root) - length (cells v.cells)) (k - v.root) in
+  sym c ∙ ap (λ l. get_or l (k - v.root) M.blank) d ∙ h ∙ grind_qf only (l)
+
+pub stored : (v w : Voter) (k : ℕ) (y : Cell)
+    → mind w ≡ grown k (mind v)
+    → mind (record w { cells = set w.cells (k - w.root) y }) ≡ M.write k (cell y) (mind v)
+stored v w k y g =
+  ap (λ l. record (mind w) { cells = l }) (cells-set w.cells (k - w.root) y)
+    ∙ ap (λ m. record m { cells = set m.cells (k - m.root) (cell y) }) g
+
+pub shows : (v : Voter) (k : ℕ) (o : Option (RefValue Cell))
+    → v.root ≤ k
+    → Gets (k - v.root < length v.cells) (λ it. get_elem? v.cells (k - v.root) ≡ Some it.now) o
+    → Shows (M.at (mind v) k) o
+shows v k None le g =
+  none-shown v k le (go (ltb (k - v.root) (length v.cells)) refl)
+  where
+    go : (b : Bool) → ltb (k - v.root) (length v.cells) ≡ b → length v.cells ≤ k - v.root
+    go true e = absurd (g grind)
+    go false e = grind
+shows v k (Some r) le g = shown v k r.now le g.1
+
+pub changed : (v w new : Voter) (k : ℕ) (x y : Cell) (cs : List Cell) (c : M.Cell)
+    → mind w ≡ grown k (mind v) → v.root ≤ k
+    → get_elem? w.cells (k - w.root) ≡ Some x → cs ≡ set w.cells (k - w.root) y
+    → new ≡ record w { cells = cs }
+    → (cell x ≡ M.at (mind v) k → cell y ≡ c)
+    → mind new ≡ M.write k c (mind v)
+changed v w new k x y cs c g le e p q f =
+  ap mind q ∙ ap (λ l. mind (record w { cells = l })) p ∙ stored v w k y g
+    ∙ ap (λ d. M.write k d (mind v)) (f (found v w k x g le e))
+
+pub grow-step : (olds cs : List Cell) (x : Cell)
+    → cells cs ≡ cells olds ++ replicate (length cs - length olds) M.blank
+    → length olds ≤ length cs → cell x ≡ M.blank
+    → cells (cs ++ [ x ]) ≡ cells olds ++ replicate (length (cs ++ [ x ]) - length olds) M.blank
+grow-step olds cs x e le b =
+  let n : length (cs ++ [ x ]) - length olds ≡ suc (length cs - length olds) = grind (lengths) in
+  cells-snoc cs x ∙ ap (λ c. cells cs ++ [ c ]) b ∙ ap (λ l. l ++ [ M.blank ]) e
+    ∙ append_assoc (cells olds) (replicate (length cs - length olds) M.blank) [ M.blank ]
+    ∙ ap (λ l. cells olds ++ l) (sym (one-more (length cs - length olds) M.blank) ∙ ap (λ i. replicate i M.blank) (sym n))
+
+pub new-certified : (m : M.Voter) (b : S.Block) (c : M.Cell)
+    → M.at m b.slot ≡ c → S.has (eqb b.id) c.certified ≡ false
+    → M.write b.slot (record (M.at m b.slot) { certified = (M.at m b.slot).certified ++ [ b.id ] }) m
+      ≡ M.learn_certified b m
+new-certified m b c a e =
+  let h : S.has (eqb b.id) (M.at m b.slot).certified ≡ false = ap (λ d. S.has (eqb b.id) d.certified) a ∙ e in
+  ap (λ t. cond t m (M.write b.slot (record (M.at m b.slot) { certified = (M.at m b.slot).certified ++ [ b.id ] }) m)) (sym h)
+
+pub new-ready : (m : M.Voter) (k : ℕ) (p : S.Block) (c : M.Cell)
+    → M.at m k ≡ c → S.has (S.same p) c.ready ≡ false
+    → M.write k (record (M.at m k) { ready = (M.at m k).ready ++ [ p ] }) m ≡ M.learn_ready k p m
+new-ready m k p c a e =
+  let h : S.has (S.same p) (M.at m k).ready ≡ false = ap (λ d. S.has (S.same p) d.ready) a ∙ e in
+  ap (λ t. cond t m (M.write k (record (M.at m k) { ready = (M.at m k).ready ++ [ p ] }) m)) (sym h)
+
+-- Blocks that wait -------------------------------------------------------------------------------------
+
+pub later-snoc : (r : ℕ) (xs : List (Block × Block)) (x : Block × Block)
+    → AllLater r xs → r < x.0.slot → AllLater r (xs ++ [ x ])
+later-snoc r [] x a l = (l, tt)
+later-snoc r (y ∷ ys) x a l = (a.0, later-snoc r ys x a.1 l)
+
+pub later-at : (r : ℕ) (xs : List (Block × Block)) (i : ℕ) (x : Block × Block)
+    → AllLater r xs → get_elem? xs i ≡ Some x → r < x.0.slot
+later-at r [] i x a e = absurd grind_qf
+later-at r (y ∷ ys) zero x a e = grind_qf
+later-at r (y ∷ ys) (suc i) x a e = later-at r ys i x a.1 e
+
+pub later-put : (r n : ℕ) (xs : List (Block × Block)) (x : Block × Block)
+    → AllLater r xs → r < x.0.slot → AllLater r (take n xs ++ x ∷ drop n xs)
+later-put r zero xs x a l = (l, a)
+later-put r (suc n) [] x a l = (l, tt)
+later-put r (suc n) (y ∷ ys) x a l = (a.0, later-put r n ys x a.1 l)
+
+pub waiting-append : (xs ys : List (Block × Block)) → waiting (xs ++ ys) ≡ waiting xs ++ waiting ys
+waiting-append [] ys = refl
+waiting-append (x ∷ xs) ys = ap (λ l. held (block x.0) (block x.1) ∷ l) (waiting-append xs ys)
+
+-- One more block was looked at, and kept or not.
+pub kept-step : (f : Held → Bool) (done next rest : List (Block × Block)) (x : Block × Block) (all : List Held)
+    → waiting done ++ keep f (waiting (x ∷ rest)) ≡ all
+    → ((f (held (block x.0) (block x.1)) ≡ true) × (next ≡ done ++ [ x ]))
+      ⊎ ((f (held (block x.0) (block x.1)) ≡ false) × (next ≡ done))
+    → waiting next ++ keep f (waiting rest) ≡ all
+kept-step f done next rest x all e (inl w) =
+  let q : Held = held (block x.0) (block x.1) in
+  ap (λ l. waiting l ++ keep f (waiting rest)) w.1
+    ∙ ap (λ l. l ++ keep f (waiting rest)) (waiting-snoc done x)
+    ∙ append_assoc (waiting done) [ q ] (keep f (waiting rest))
+    ∙ ap (λ t. waiting done ++ cond t (q ∷ keep f (waiting rest)) (keep f (waiting rest))) (sym w.0) ∙ e
+kept-step f done next rest x all e (inr w) =
+  let q : Held = held (block x.0) (block x.1) in
+  ap (λ l. waiting l ++ keep f (waiting rest)) w.1
+    ∙ ap (λ t. waiting done ++ cond t (q ∷ keep f (waiting rest)) (keep f (waiting rest))) (sym w.0) ∙ e
+
+pub kept-end : (f : Held → Bool) (done rest : List (Block × Block)) (all : List Held)
+    → waiting done ++ keep f (waiting rest) ≡ all → rest ≡ [] → waiting done ≡ all
+kept-end f done rest all e n =
+  sym (append-nil (waiting done)) ∙ ap (λ l. waiting done ++ keep f (waiting l)) (sym n) ∙ e
+
+pub later-kept : (r : ℕ) (done next : List (Block × Block)) (x : Block × Block)
+    → AllLater r done → r < x.0.slot → (next ≡ done ++ [ x ]) ⊎ (next ≡ done) → AllLater r next
+later-kept r done next x a l (inl e) = subst (AllLater r) (sym e) (later-snoc r done x a l)
+later-kept r done next x a l (inr e) = subst (AllLater r) (sym e) a
+
+pub yielded : {A : Type 0} (old new : List A) (o : Option A) (x : A)
+    → YieldsFirst old o new → o ≡ Some x → old ≡ x ∷ new
+yielded old new o x y e = grind (e, y)
+
+pub ended : {A : Type 0} (old new : List A) (o : Option A)
+    → YieldsFirst old o new → o ≡ None → old ≡ []
+ended old new o y e = grind (e, y)
+
+pub emptied : (now old : List Cell) (n far : ℕ)
+    → drop n now ≡ drop far old → (n ≡ 0) ⊎ (length now ≡ 0) → cells now ≡ drop far (cells old)
+emptied now old n far e (inl z) =
+  ap cells (ap (λ i. drop i now) (sym z) ∙ e) ∙ cells-drop old far
+emptied [] old n far e (inr z) =
+  ap cells (sym (drop_of_length-le [] omega) ∙ e) ∙ cells-drop old far
+emptied (x ∷ xs) old n far e (inr z) = absurd omega
+
+pub same-at : (xs ys : List (Block × Block)) (i : ℕ) (a b : Block × Block)
+    → get_elem? xs i ≡ Some a → ys ≡ xs → get_elem? ys i ≡ Some b → b ≡ a
+same-at xs ys i a b p e q = grind_qf only (ap (λ l. get_elem? l i) e, p, q)
+
+pub same-both : (b p : Block) (x y z : Block × Block) (r s : Bool)
+    → y ≡ x → z ≡ x → r ≡ S.same (block b) (block y.0) → s ≡ S.same (block p) (block z.1)
+    → M.same_held (held (block b) (block p)) (held (block x.0) (block x.1)) ≡ (r && s)
+same-both b p x y z r s e f g h =
+  sym (ap (λ t. t && s) (g ∙ ap (λ (w : Block × Block). S.same (block b) (block w.0)) e)
+    ∙ ap (λ t. S.same (block b) (block x.0) && t) (h ∙ ap (λ (w : Block × Block). S.same (block p) (block w.1)) f))
+
+pub differs : (b p : Block) (x y : Block × Block) (r : Bool)
+    → y ≡ x → r ≡ S.same (block b) (block y.0) → r ≡ false
+    → M.same_held (held (block b) (block p)) (held (block x.0) (block x.1)) ≡ false
+differs b p x y r e g n =
+  let f : S.same (block b) (block x.0) ≡ false =
+    sym (g ∙ ap (λ (w : Block × Block). S.same (block b) (block w.0)) e) ∙ n in
+  ap (λ t. t && S.same (block p) (block x.1)) f
+
+-- The next waiting block was tried.
+pub try-step : (p : List (Block × Block)) (i : ℕ) (x : Block × Block) (m n : M.Voter)
+    → get_elem? p i ≡ Some x → n ≡ M.try_notar (held (block x.0) (block x.1)) m
+    → M.each M.try_notar (waiting (drop (i + 1) p)) n ≡ M.each M.try_notar (waiting (drop i p)) m
+try-step p i x m n e t =
+  ap (M.each M.try_notar (waiting (drop (i + 1) p))) t
+    ∙ ap (λ l. M.each M.try_notar (waiting l) m) (sym (drop_next p i e))
+
+-- Looking for the place of a new block.
+pub place-step : (q : Held) (xs : List (Block × Block)) (i : ℕ) (x : Block × Block)
+    → get_elem? xs i ≡ Some x → x.0.slot ≤ q.block.slot
+    → M.same_held q (held (block x.0) (block x.1)) ≡ false
+    → waiting (take i xs) ++ M.insert_once q (waiting (drop i xs))
+      ≡ waiting (take (i + 1) xs) ++ M.insert_once q (waiting (drop (i + 1) xs))
+place-step q xs i x e l s =
+  let h : Held = held (block x.0) (block x.1) in
+  let rest : List Held = waiting (drop (i + 1) xs) in
+  let no : ltb q.block.slot x.0.slot ≡ false = grind in
+  let one : M.insert_once q (h ∷ rest) ≡ h ∷ M.insert_once q rest = grind_qf only (no, s) in
+  ap (λ l. waiting (take i xs) ++ M.insert_once q (waiting l)) (drop_next xs i e)
+    ∙ ap (λ l. waiting (take i xs) ++ l) one
+    ∙ sym (append_assoc (waiting (take i xs)) [ h ] (M.insert_once q rest))
+    ∙ ap (λ l. l ++ M.insert_once q rest) (sym (ap waiting (take_next xs i e) ∙ waiting-snoc (take i xs) x))
+
+halves : (xs : List (Block × Block)) (i : ℕ) → waiting (take i xs) ++ waiting (drop i xs) ≡ waiting xs
+halves xs zero = refl
+halves [] (suc i) = refl
+halves (x ∷ xs) (suc i) = ap (λ l. held (block x.0) (block x.1) ∷ l) (halves xs i)
+
+pub place-known : (q : Held) (xs : List (Block × Block)) (i : ℕ) (x : Block × Block)
+    → get_elem? xs i ≡ Some x → x.0.slot ≤ q.block.slot
+    → M.same_held q (held (block x.0) (block x.1)) ≡ true
+    → waiting (take i xs) ++ M.insert_once q (waiting (drop i xs)) ≡ waiting xs
+place-known q xs i x e l s =
+  let h : Held = held (block x.0) (block x.1) in
+  let rest : List Held = waiting (drop (i + 1) xs) in
+  let no : ltb q.block.slot x.0.slot ≡ false = grind in
+  let one : M.insert_once q (h ∷ rest) ≡ h ∷ rest = grind_qf only (no, s) in
+  ap (λ l. waiting (take i xs) ++ M.insert_once q (waiting l)) (drop_next xs i e)
+    ∙ ap (λ l. waiting (take i xs) ++ l) (one ∙ ap waiting (sym (drop_next xs i e))) ∙ halves xs i
+
+pub place-found : (b p : Block) (xs : List (Block × Block)) (i : ℕ)
+    → (length xs ≤ i) ⊎ ((x : Block × Block) × (get_elem? xs i ≡ Some x) × (b.slot < x.0.slot))
+    → waiting (take i xs) ++ M.insert_once (held (block b) (block p)) (waiting (drop i xs))
+      ≡ waiting (take i xs ++ (b , p) ∷ drop i xs)
+place-found b p xs i way = ap (λ l. waiting (take i xs) ++ l) (here way) ∙ sym (waiting-append (take i xs) ((b , p) ∷ drop i xs))
+  where
+    q : Held
+    q = held (block b) (block p)
+    here : (length xs ≤ i) ⊎ ((x : Block × Block) × (get_elem? xs i ≡ Some x) × (b.slot < x.0.slot))
+        → M.insert_once (held (block b) (block p)) (waiting (drop i xs)) ≡ held (block b) (block p) ∷ waiting (drop i xs)
+    here (inl l) = rw (drop_of_length-le xs l) refl
+    here (inr w) =
+      let no : ltb b.slot w.0.0.slot ≡ true = grind (w.2) in
+      rw (drop_next xs i w.1) (grind_qf only (no))
+
+-- The votes of one more slot were sent again.
+pub again-step : (cs : List Cell) (i : ℕ) (x : Cell) (after k : ℕ) (done next start : List S.Vote)
+    → get_elem? cs i ≡ Some x
+    → done ++ M.votes_after after (k + i) (cells (drop i cs)) ≡ start
+    → ((after < k + i) × (next ≡ done ++ M.cell_votes (k + i) (cell x))) ⊎ ((k + i ≤ after) × (next ≡ done))
+    → next ++ M.votes_after after (k + (i + 1)) (cells (drop (i + 1) cs)) ≡ start
+again-step cs i x after k done next start e h way =
+  let rest : List S.Vote = M.votes_after after (suc (k + i)) (cells (drop (i + 1) cs)) in
+  let first : M.votes_after after (k + i) (cells (drop i cs))
+      ≡ cond (ltb after (k + i)) (M.cell_votes (k + i) (cell x)) [] ++ M.votes_after after (suc (k + i)) (cells (drop (i + 1) cs)) =
+    ap (λ l. M.votes_after after (k + i) (cells l)) (drop_next cs i e) in
+  let n : k + (i + 1) ≡ suc (k + i) = omega in
+  ap (λ j. next ++ M.votes_after after j (cells (drop (i + 1) cs))) n
+    ∙ elim way [
+        inl w ↦
+          let t : ltb after (k + i) ≡ true = grind (w.0) in
+          ap (λ l. l ++ rest) w.1 ∙ append_assoc done (M.cell_votes (k + i) (cell x)) rest
+            ∙ ap (λ b. done ++ (cond b (M.cell_votes (k + i) (cell x)) [] ++ rest)) (sym t)
+      | inr w ↦
+          let t : ltb after (k + i) ≡ false = grind (w.0) in
+          ap (λ l. l ++ rest) w.1
+            ∙ ap (λ b. done ++ (cond b (M.cell_votes (k + i) (cell x)) [] ++ rest)) (sym t) ]
+    ∙ ap (λ l. done ++ l) (sym first) ∙ h
+
+pub has-one : (cs : List Cell) (i : ℕ) → i < length cs → (x : Cell) × (get_elem? cs i ≡ Some x)
+has-one [] i l = absurd omega
+has-one (c ∷ cs) zero l = (c, refl)
+has-one (c ∷ cs) (suc i) l = has-one cs i (omega l)
+
+-- One event was handled: its votes are sent, and the rest is as before.
+no-votes : (m : M.Voter) (es : List S.Event) → T.sent (record m { out = [] }) es ≡ T.sent m es
+no-votes m [] = refl
+no-votes m (e ∷ es) = refl
+
+pub replay-step : (v w : Voter) (done fresh out next : List Vote) (e : Event) (es : List Event) (all : List S.Vote)
+    → votes done ++ T.sent (mind v) (events (e ∷ es)) ≡ all
+    → votes fresh ≡ []
+    → voter w out ≡ M.react (event e) (voter v fresh)
+    → votes next ≡ votes done ++ votes out
+    → votes next ++ T.sent (mind w) (events es) ≡ all
+replay-step v w done fresh out next e es all i n h p =
+  let r : voter w out ≡ M.react (event e) (mind v) = h ∙ ap (λ l. M.react (event e) (record (mind v) { out = l })) n in
+  let s : votes out ++ T.sent (mind w) (events es) ≡ T.sent (mind v) (events (e ∷ es)) =
+    ap (λ l. votes out ++ l) (no-votes (voter w out) (events es))
+      ∙ ap (λ (m : M.Voter). m.out ++ T.sent m (events es)) r in
+  ap (λ l. l ++ T.sent (mind w) (events es)) p
+    ∙ append_assoc (votes done) (votes out) (T.sent (mind w) (events es))
+    ∙ ap (λ l. votes done ++ l) s ∙ i
+
+pub replay-end : (v : Voter) (done : List Vote) (g : S.Block) (rest all : List Event)
+    → votes done ++ T.sent (mind v) (events rest) ≡ T.sent (T.start g) (events all) → rest ≡ []
+    → SameVotes (votes done) (votes_by_the_rules g (events all))
+replay-end v done g rest all i n =
+  let d : votes done ≡ T.sent (T.start g) (events all) =
+    sym (append-nil (votes done)) ∙ ap (λ l. votes done ++ T.sent (mind v) (events l)) (sym n) ∙ i in
+  subst (λ l. SameVotes l (votes_by_the_rules g (events all))) (sym d) (T.follows g (events all))
+
+pub votes-append : (xs ys : List Vote) → votes (xs ++ ys) ≡ votes xs ++ votes ys
+votes-append [] ys = refl
+votes-append (x ∷ xs) ys = ap (λ l. vote x ∷ l) (votes-append xs ys)

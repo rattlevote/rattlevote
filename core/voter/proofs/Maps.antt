@@ -1,0 +1,68 @@
+-- The meanings of lists, put together and taken apart.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, inl, inr, length, not, true, ◌&&◌, ◌++◌, ◌∷◌,
+    ◌≡◌, ◌⊎◌
+from Rattle.voter.specs use
+    AllLater, block, blocks, cell, cells, number, numbers, vote, votes, waiting
+from Rattle.voter.types use Block, Cell, Vote
+from native.List use get_elem?, get_or, replicate, set
+from std.Path use ap, refl, sym, ◌∙◌
+use votor.Spec as S
+use votor_proofs.Mirror as M
+
+pub numbers-snoc : (xs : List (List ℕ)) (x : List ℕ) → numbers (xs ++ [ x ]) ≡ numbers xs ++ [ number x ]
+numbers-snoc [] x = refl
+numbers-snoc (y ∷ ys) x = ap (λ l. number y ∷ l) (numbers-snoc ys x)
+
+pub blocks-snoc : (xs : List Block) (x : Block) → blocks (xs ++ [ x ]) ≡ blocks xs ++ [ block x ]
+blocks-snoc [] x = refl
+blocks-snoc (y ∷ ys) x = ap (λ l. block y ∷ l) (blocks-snoc ys x)
+
+pub votes-snoc : (xs : List Vote) (x : Vote) → votes (xs ++ [ x ]) ≡ votes xs ++ [ vote x ]
+votes-snoc [] x = refl
+votes-snoc (y ∷ ys) x = ap (λ l. vote y ∷ l) (votes-snoc ys x)
+
+pub cells-snoc : (xs : List Cell) (x : Cell) → cells (xs ++ [ x ]) ≡ cells xs ++ [ cell x ]
+cells-snoc [] x = refl
+cells-snoc (y ∷ ys) x = ap (λ l. cell y ∷ l) (cells-snoc ys x)
+
+pub waiting-snoc : (xs : List (Block × Block)) (x : Block × Block)
+    → waiting (xs ++ [ x ]) ≡ waiting xs ++ [ S.held (block x.0) (block x.1) ]
+waiting-snoc [] x = refl
+waiting-snoc (y ∷ ys) x = ap (λ l. S.held (block y.0) (block y.1) ∷ l) (waiting-snoc ys x)
+
+pub cells-length : (xs : List Cell) → length (cells xs) ≡ length xs
+cells-length [] = refl
+cells-length (x ∷ xs) = ap suc (cells-length xs)
+
+pub numbers-length : (xs : List (List ℕ)) → length (numbers xs) ≡ length xs
+numbers-length [] = refl
+numbers-length (x ∷ xs) = ap suc (numbers-length xs)
+
+pub cells-set : (xs : List Cell) (i : ℕ) (x : Cell) → cells (set xs i x) ≡ set (cells xs) i (cell x)
+cells-set [] i x = refl
+cells-set (y ∷ ys) zero x = refl
+cells-set (y ∷ ys) (suc i) x = ap (λ l. cell y ∷ l) (cells-set ys i x)
+
+pub cells-drop : (xs : List Cell) (i : ℕ) → cells (drop i xs) ≡ drop i (cells xs)
+cells-drop xs zero = refl
+cells-drop [] (suc i) = refl
+cells-drop (y ∷ ys) (suc i) = cells-drop ys i
+
+pub cells-there : (xs : List Cell) (i : ℕ) (x : Cell)
+    → get_elem? xs i ≡ Some x → get_or (cells xs) i M.blank ≡ cell x
+cells-there [] i x e = absurd grind_qf
+cells-there (y ∷ ys) zero x e = grind_qf
+cells-there (y ∷ ys) (suc i) x e = cells-there ys i x e
+
+pub cells-past : (xs : List Cell) (i : ℕ) → length xs ≤ i → get_or (cells xs) i M.blank ≡ M.blank
+cells-past [] i l = refl
+cells-past (y ∷ ys) zero l = absurd omega
+cells-past (y ∷ ys) (suc i) l = cells-past ys i omega
+
+pub one-more : {A : Type 0} (n : ℕ) (x : A) → replicate (suc n) x ≡ replicate n x ++ [ x ]
+unfolding replicate
+one-more zero x = refl
+one-more (suc n) x = ap (λ l. x ∷ l) (one-more n x)

@@ -1,0 +1,264 @@
+-- Parents that are ready, first pieces of blocks, and the root that moves: the program's mirror does
+-- what the specification does.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, elements, get_or, get_or-drop, length
+from native.Nat use le_refl, le_trans
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from votor.Spec use
+    Block, Event, Held, History, Ready, State, Vote, finalize, first_shred, has, held, is_certified,
+    is_finalize, is_notar_fallback, is_notarize, is_ready, is_skip_fallback, its_over, keep,
+    leader_timeout, notar_fallback, notarize, notarized, opens, parent_ready, prune, ready_on, replayed,
+    restart, rooted, safe_to_notar, safe_to_skip, same, skip, skip_fallback, slot_of, spoils, standstill,
+    timeout, window
+from votor_proofs.Agree use
+    All, Core, at-cast, at-write, cast-other, core-cast, core-pending, has-snoc, is_skip, notar-test
+from votor_proofs.Mirror use
+    Cell, Voter, at, blank, cast, cell_spoiled, cell_voted, insert_once, is, reach, unvoted, write
+from votor_proofs.Same use
+    Full, certify, full-by, full-cast, full-certified, full-check, full-final, full-notar, full-skips,
+    write-look
+from votor_proofs.Waiting use
+    Alike, Asc, alike-insert, asc-insert, asc-insert-once, asc-keep, asc-low, keep-swap, once, once-keep
+use votor.Spec as S
+use votor_proofs.Mirror as M
+
+-- What is learned -------------------------------------------------------------------------------------
+
+pub full-ready : (m : Voter) (s : State) (k : ℕ) (p : Block)
+    → Full m s → m.root ≤ k
+    → Full (M.learn_ready k p m)
+      (record s { now = record (s.now) { ready = s.now.ready ++ [ ready_on k p ] } })
+full-ready m s k p h le = go (has (same p) (at m k).ready) refl
+  where
+    c : Core m s
+    c = h.core
+    new : Cell
+    new = record (at m k) { ready = (at m k).ready ++ [ p ] }
+    old : (j : ℕ) (x : Block)
+        → is_ready (record (s.now) { ready = s.now.ready ++ [ ready_on k p ] }) j x
+          ≡ (is_ready s.now j x || eqb k j && same p x)
+    old j x = has-snoc (λ (r : Ready). eqb r.slot j && same r.parent x) s.now.ready (ready_on k p)
+    go : (t : Bool) → has (same p) (at m k).ready ≡ t
+        → Full (cond t m (write k (record (at m k) { ready = (at m k).ready ++ [ p ] }) m))
+          (record s { now = record (s.now) { ready = s.now.ready ++ [ ready_on k p ] } })
+    go true e = full-by m m s _ h (record {
+        root = c.root; out = c.out; chosen = c.chosen; voted = c.voted; skipped = c.skipped;
+        final = c.final; spoiled = c.spoiled; rescued = c.rescued; fallback = c.fallback;
+        certified = c.certified;
+        ready = λ j x. known j x (eqb k j && same p x) refl;
+        shred = c.shred }) refl refl refl (λ j v. v)
+      where
+        known : (j : ℕ) (x : Block) (t : Bool) → (eqb k j && same p x) ≡ t
+            → has (same x) (at m j).ready
+              ≡ is_ready (record (s.now) { ready = s.now.ready ++ [ ready_on k p ] }) j x
+        known j x true f =
+          let a : k ≡ j = grind in
+          let b : p ≡ x = grind_qf only (f) in
+          let g : has (same x) (at m j).ready ≡ true = rw (← a, ← b) e in grind_qf only (g, old j x, f)
+        known j x false f = grind_qf only (c.ready j x, old j x, f)
+    go false e = full-by m (write k new m) s _ h (record {
+        root = c.root; out = c.out;
+        chosen = λ x. write-look (λ d. is d.chosen x.id) m k x.slot new le refl ∙ c.chosen x;
+        voted = λ j. write-look cell_voted m k j new le refl ∙ c.voted j;
+        skipped = λ j. write-look (λ d. d.skipped) m k j new le refl ∙ c.skipped j;
+        final = λ j. write-look (λ d. d.final) m k j new le refl ∙ c.final j;
+        spoiled = λ j. write-look cell_spoiled m k j new le refl ∙ c.spoiled j;
+        rescued = λ j. write-look (λ d. d.rescued) m k j new le refl ∙ c.rescued j;
+        fallback = λ x.
+          write-look (λ d. has (eqb x.id) d.fallbacks) m k x.slot new le refl ∙ c.fallback x;
+        certified = λ x.
+          write-look (λ d. has (eqb x.id) d.certified) m k x.slot new le refl ∙ c.certified x;
+        ready = λ j x. fresh j x (eqb j k) refl;
+        shred = λ j. write-look (λ d. d.shred) m k j new le refl ∙ c.shred j })
+        refl refl refl
+        (λ j v. write-look cell_voted m k j new le refl ∙ v)
+      where
+        fresh : (j : ℕ) (x : Block) (t : Bool) → eqb j k ≡ t
+            → has (same x) (at (write k new m) j).ready
+              ≡ is_ready (record (s.now) { ready = s.now.ready ++ [ ready_on k p ] }) j x
+        fresh j x true f =
+          let q : j ≡ k = grind in
+          let a : at (write k new m) j ≡ new = rw (at-write m k j new le, f) refl in
+          let w : has (same x) (at m k).ready ≡ is_ready s.now j x = rw (← q) (c.ready j x) in
+          let z : same x p ≡ (eqb k j && same p x) = grind in
+          ap (λ d. has (same x) d.ready) a ∙ has-snoc (same x) (at m k).ready p
+            ∙ grind_qf only (w, old j x, z)
+        fresh j x false f =
+          let a : at (write k new m) j ≡ at m j = rw (at-write m k j new le, f) refl in
+          let z : (eqb k j && same p x) ≡ false = grind in
+          ap (λ d. has (same x) d.ready) a ∙ grind_qf only (c.ready j x, old j x, z)
+
+pub full-shred : (m : Voter) (s : State) (k : ℕ)
+    → Full m s → m.root ≤ k
+    → Full (write k (record (at m k) { shred = true }) m) (record s { shreds = k ∷ s.shreds })
+full-shred m s k h le = full-by m (write k new m) s _ h (record {
+    root = c.root; out = c.out;
+    chosen = λ x. write-look (λ d. is d.chosen x.id) m k x.slot new le refl ∙ c.chosen x;
+    voted = λ j. write-look cell_voted m k j new le refl ∙ c.voted j;
+    skipped = λ j. write-look (λ d. d.skipped) m k j new le refl ∙ c.skipped j;
+    final = λ j. write-look (λ d. d.final) m k j new le refl ∙ c.final j;
+    spoiled = λ j. write-look cell_spoiled m k j new le refl ∙ c.spoiled j;
+    rescued = λ j. write-look (λ d. d.rescued) m k j new le refl ∙ c.rescued j;
+    fallback = λ x.
+      write-look (λ d. has (eqb x.id) d.fallbacks) m k x.slot new le refl ∙ c.fallback x;
+    certified = λ x.
+      write-look (λ d. has (eqb x.id) d.certified) m k x.slot new le refl ∙ c.certified x;
+    ready = λ j p. write-look (λ d. has (same p) d.ready) m k j new le refl ∙ c.ready j p;
+    shred = λ j. seen j (eqb j k) refl })
+    refl refl refl
+    (λ j v. write-look cell_voted m k j new le refl ∙ v)
+  where
+    c : Core m s
+    c = h.core
+    new : Cell
+    new = record (at m k) { shred = true }
+    seen : (j : ℕ) (t : Bool) → eqb j k ≡ t
+        → (at (write k new m) j).shred ≡ (eqb j k || has (eqb j) s.shreds)
+    seen j true f = rw (at-write m k j new le, f) refl
+    seen j false f = rw (at-write m k j new le, f) (c.shred j)
+
+-- The root moves --------------------------------------------------------------------------------------
+
+has-kept : {A : Type 0} (f g : A → Bool) (xs : List A)
+    → ((x : A) → f x ≡ true → g x ≡ true) → has f (keep g xs) ≡ has f xs
+has-kept f g [] h = refl
+has-kept f g (x ∷ xs) h = go (f x) (g x) refl refl (has-kept f g xs h)
+  where
+    go : (a b : Bool) → f x ≡ a → g x ≡ b → has f (keep g xs) ≡ has f xs
+        → has f (keep g (x ∷ xs)) ≡ has f (x ∷ xs)
+    go true false p q r = absurd (grind_qf only (h x p, q))
+    go true true p q r = grind_qf only (p, q, r)
+    go false b p q r = grind_qf only (p, q, r)
+
+has-gone : {A : Type 0} (f g : A → Bool) (xs : List A)
+    → ((x : A) → f x ≡ true → g x ≡ false) → has f (keep g xs) ≡ false
+has-gone f g [] h = refl
+has-gone f g (x ∷ xs) h = go (f x) (g x) refl refl (has-gone f g xs h)
+  where
+    go : (a b : Bool) → f x ≡ a → g x ≡ b → has f (keep g xs) ≡ false
+        → has f (keep g (x ∷ xs)) ≡ false
+    go true true p q r = absurd (grind_qf only (h x p, q))
+    go a false p q r = grind_qf only (q, r)
+    go false true p q r = grind_qf only (p, q, r)
+
+get-drop : {A : Type 0} (n i : ℕ) (xs : List A) (d : A) → get_or (drop n xs) i d ≡ get_or xs (n + i) d
+get-drop n i xs d = grind (elements)
+
+at-rooted : (m : Voter) (r k : ℕ) → m.root ≤ r
+    → at (M.on_rooted r m) k ≡ cond (ltb k r) blank (at m k)
+at-rooted m r k le = go (ltb k r) refl
+  where
+    go : (b : Bool) → ltb k r ≡ b
+        → cond b blank (get_or (drop (r - m.root) m.cells) (k - r) blank) ≡ cond b blank (at m k)
+    go true e = refl
+    go false e =
+      let i : (r - m.root) + (k - r) ≡ k - m.root = grind in
+      let l : ltb k m.root ≡ false = grind in
+      get-drop (r - m.root) (k - r) m.cells blank ∙ rw (i, l) refl
+
+-- A query about slot k, after everything before r was forgotten.
+asked : {A : Type 0} (m : Voter) (r k : ℕ) (look : Cell → Bool) (f : A → Bool) (slot : A → ℕ) (xs : List A)
+    → m.root ≤ r → look (at m k) ≡ has f xs → look blank ≡ false
+    → ((x : A) → f x ≡ true → slot x ≡ k)
+    → look (at (M.on_rooted r m) k) ≡ has f (keep (λ x. leb r (slot x)) xs)
+asked m r k look f slot xs le old none own = go (ltb k r) refl
+  where
+    go : (b : Bool) → ltb k r ≡ b
+        → look (at (M.on_rooted r m) k) ≡ has f (keep (λ x. leb r (slot x)) xs)
+    go true e =
+      rw (at-rooted m r k le, e) (none ∙ sym (has-gone f (λ x. leb r (slot x)) xs (λ x p.
+        let q : slot x ≡ k = own x p in grind)))
+    go false e =
+      rw (at-rooted m r k le, e) (old ∙ sym (has-kept f (λ x. leb r (slot x)) xs (λ x p.
+        let q : slot x ≡ k = own x p in grind)))
+
+asc-above : (r n : ℕ) (xs : List Held) → Asc n xs → Asc (suc r) (keep (λ (q : Held). ltb r q.block.slot) xs)
+asc-above r n [] a = tt
+asc-above r n (x ∷ xs) a =
+  go (ltb r x.block.slot) refl (asc-keep (λ (q : Held). ltb r q.block.slot) x.block.slot xs a.1)
+    (asc-above r x.block.slot xs a.1)
+  where
+    go : (b : Bool) → ltb r x.block.slot ≡ b
+        → Asc x.block.slot (keep (λ (q : Held). ltb r q.block.slot) xs)
+        → Asc (suc r) (keep (λ (q : Held). ltb r q.block.slot) xs)
+        → Asc (suc r)
+          (cond b (x ∷ keep (λ (q : Held). ltb r q.block.slot) xs) (keep (λ (q : Held). ltb r q.block.slot) xs))
+    go true e near rest = (grind, near)
+    go false e near rest = rest
+
+keep-on : {A : Type 0} (f f' g : A → Bool) (xs : List A)
+    → ((x : A) → g x ≡ true → f x ≡ f' x) → keep f (keep g xs) ≡ keep f' (keep g xs)
+keep-on f f' g [] h = refl
+keep-on f f' g (x ∷ xs) h = go (g x) refl (keep-on f f' g xs h)
+  where
+    go : (b : Bool) → g x ≡ b → keep f (keep g xs) ≡ keep f' (keep g xs)
+        → keep f (keep g (x ∷ xs)) ≡ keep f' (keep g (x ∷ xs))
+    go true e r = grind_qf only (e, h x e, r)
+    go false e r = grind_qf only (e, r)
+
+own-vote : (k : ℕ) (v : Vote)
+    → (opens k v ≡ true → slot_of v ≡ k) × (is_skip k v ≡ true → slot_of v ≡ k)
+      × (is_finalize k v ≡ true → slot_of v ≡ k) × (spoils k v ≡ true → slot_of v ≡ k)
+      × (is_skip_fallback k v ≡ true → slot_of v ≡ k)
+own-vote k (notarize b) = (λ e. grind, λ e. grind, λ e. grind, λ e. grind, λ e. grind)
+own-vote k (skip j) = (λ e. grind, λ e. grind, λ e. grind, λ e. grind, λ e. grind)
+own-vote k (finalize j) = (λ e. grind, λ e. grind, λ e. grind, λ e. grind, λ e. grind)
+own-vote k (notar_fallback b) = (λ e. grind, λ e. grind, λ e. grind, λ e. grind, λ e. grind)
+own-vote k (skip_fallback j) = (λ e. grind, λ e. grind, λ e. grind, λ e. grind, λ e. grind)
+
+own-block : (b : Block) (v : Vote)
+    → (is_notarize b v ≡ true → slot_of v ≡ b.slot) × (is_notar_fallback b v ≡ true → slot_of v ≡ b.slot)
+own-block b (notarize a) = (λ e. grind, λ e. grind)
+own-block b (skip j) = (λ e. grind, λ e. grind)
+own-block b (finalize j) = (λ e. grind, λ e. grind)
+own-block b (notar_fallback a) = (λ e. grind, λ e. grind)
+own-block b (skip_fallback j) = (λ e. grind, λ e. grind)
+
+pub full-rooted : (m : Voter) (s : State) (r : ℕ)
+    → Full m s → m.root ≤ r → Full (M.on_rooted r m) (S.on_rooted r s)
+full-rooted m s r h le = record {
+  core = record {
+    root = refl; out = c.out;
+    chosen = λ b. asked m r b.slot (λ d. is d.chosen b.id) (is_notarize b) slot_of s.now.cast le
+      (c.chosen b) refl (λ v. (own-block b v).0);
+    voted = λ k. asked m r k cell_voted (opens k) slot_of s.now.cast le (c.voted k) refl (λ v. (own-vote k v).0);
+    skipped = λ k. asked m r k (λ d. d.skipped) (is_skip k) slot_of s.now.cast le (c.skipped k) refl
+      (λ v. (own-vote k v).1);
+    final = λ k. asked m r k (λ d. d.final) (is_finalize k) slot_of s.now.cast le (c.final k) refl
+      (λ v. (own-vote k v).2);
+    spoiled = λ k. asked m r k cell_spoiled (spoils k) slot_of s.now.cast le (c.spoiled k) refl
+      (λ v. (own-vote k v).3);
+    rescued = λ k. asked m r k (λ d. d.rescued) (is_skip_fallback k) slot_of s.now.cast le (c.rescued k) refl
+      (λ v. (own-vote k v).4);
+    fallback = λ b. asked m r b.slot (λ d. has (eqb b.id) d.fallbacks) (is_notar_fallback b) slot_of
+      s.now.cast le (c.fallback b) refl (λ v. (own-block b v).1);
+    certified = λ b. asked m r b.slot (λ d. has (eqb b.id) d.certified) (same b) (λ x. x.slot)
+      s.now.certified le (c.certified b) refl (λ x e. grind);
+    ready = λ k p. asked m r k (λ d. has (same p) d.ready) (λ (x : Ready). eqb x.slot k && same x.parent p)
+      (λ x. x.slot) s.now.ready le (c.ready k p) refl (λ x e. grind);
+    shred = λ k. asked m r k (λ d. d.shred) (eqb k) (λ x. x) s.shreds le (c.shred k) refl (λ x e. grind) };
+  waiting =
+    keep-on (unvoted (M.on_rooted r m)) (unvoted m) later m.pending alike
+      ∙ keep-swap (unvoted m) later m.pending
+      ∙ ap (keep later) h.waiting
+      ∙ sym (once-keep later (keep (unvoted m) s.pending))
+      ∙ ap once (sym (keep-swap (unvoted m) later s.pending))
+      ∙ ap once (sym (keep-on (unvoted (M.on_rooted r m)) (unvoted m) later s.pending alike));
+  mine = asc-above r (suc m.root) m.pending h.mine;
+  theirs = asc-above r (suc m.root) s.pending h.theirs }
+  where
+    c : Core m s
+    c = h.core
+    later : Held → Bool
+    later q = ltb r q.block.slot
+    alike : (q : Held) → ltb r q.block.slot ≡ true → unvoted (M.on_rooted r m) q ≡ unvoted m q
+    alike q e =
+      let f : ltb q.block.slot r ≡ false = grind in
+      let g : at (M.on_rooted r m) q.block.slot ≡ at m q.block.slot =
+        rw (at-rooted m r q.block.slot le, f) refl in
+      ap (λ d. not (cell_voted d)) g

@@ -1,0 +1,202 @@
+-- The program of core/src/voter.rs as functions: the same data, the same tests in the same order.
+-- That the program computes this is for Rattle to prove. That this gives the votes of specs/Spec.antt
+-- is proved in Agree.
+--
+-- An id is the number that its bytes spell, as in the specification. The flags of a cell are Booleans.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, replicate, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from votor.Spec use
+    Block, Event, Held, Vote, finalize, first_shred, has, held, keep, leader_timeout, notar_fallback,
+    notarize, notarized, parent_ready, replayed, restart, rooted, safe_to_notar, safe_to_skip, same,
+    skip, skip_fallback, slot_of, standstill, starts_window, timeout, window
+use Prim.Native.Nat
+
+-- All that is known of one slot.
+pub record Cell : Type 0 where
+  pub chosen : Option ℕ
+  pub skipped : Bool
+  pub final : Bool
+  pub rescued : Bool
+  pub shred : Bool
+  pub fallbacks : List ℕ
+  pub certified : List ℕ
+  pub ready : List Block
+
+abbrev pub blank : Cell
+blank = record {
+  chosen = none; skipped = false; final = false; rescued = false; shred = false;
+  fallbacks = []; certified = []; ready = [] }
+
+abbrev pub is : Option ℕ → ℕ → Bool
+is none i = false
+is (some j) i = eqb j i
+
+abbrev pub given : Option ℕ → Bool
+given none = false
+given (some j) = true
+
+abbrev pub filled : List ℕ → Bool
+filled [] = false
+filled (x ∷ xs) = true
+
+abbrev pub cell_voted : Cell → Bool
+cell_voted c = given c.chosen || c.skipped
+
+abbrev pub cell_spoiled : Cell → Bool
+cell_spoiled c = c.skipped || c.rescued || filled c.fallbacks
+
+-- The program's state, and the votes that the current event sends.
+pub record Voter : Type 0 where
+  pub root : ℕ
+  -- the slots from the root on; those past the end are blank
+  pub cells : List Cell
+  pub pending : List Held
+  pub out : List Vote
+
+abbrev pub at : Voter → ℕ → Cell
+at m k = cond (ltb k m.root) blank (get_or m.cells (k - m.root) blank)
+
+-- Change the cell at an index, after blanks up to it.
+abbrev pub put : List Cell → ℕ → Cell → List Cell
+put cells i c = set (cells ++ replicate (suc i - length cells) blank) i c
+
+abbrev pub mark : Vote → Cell → Cell
+mark (notarize b) c = record c { chosen = some b.id }
+mark (skip k) c = record c { skipped = true }
+mark (finalize k) c = record c { final = true }
+mark (notar_fallback b) c = record c { fallbacks = c.fallbacks ++ [ b.id ] }
+mark (skip_fallback k) c = record c { rescued = true }
+
+abbrev pub write : ℕ → Cell → Voter → Voter
+write k c m = record m { cells = put m.cells (k - m.root) c }
+
+abbrev pub cast : Vote → Voter → Voter
+cast v m = record (write (slot_of v) (mark v (at m (slot_of v))) m) { out = m.out ++ [ v ] }
+
+abbrev pub may_final : Block → Voter → Bool
+may_final b m =
+  let c : Cell = at m b.slot in
+  is c.chosen b.id && not c.final && not (cell_spoiled c) && has (eqb b.id) c.certified
+
+abbrev pub try_final : Block → Voter → Voter
+try_final b m = cond (may_final b m) (cast (finalize b.slot) m) m
+
+abbrev pub may_notar : Held → Voter → Bool
+may_notar q m =
+  not (cell_voted (at m q.block.slot))
+    && cond (starts_window q.block.slot)
+      (has (same q.parent) (at m q.block.slot).ready)
+      (eqb (suc q.parent.slot) q.block.slot && is (at m q.parent.slot).chosen q.parent.id)
+
+abbrev pub try_notar : Held → Voter → Voter
+try_notar q m = cond (may_notar q m) (try_final q.block (cast (notarize q.block) m)) m
+
+abbrev pub each : {A : Type 0} → (A → Voter → Voter) → List A → Voter → Voter
+each f [] m = m
+each f (x ∷ xs) m = each f xs (f x m)
+
+abbrev pub unvoted : Voter → Held → Bool
+unvoted m q = not (cell_voted (at m q.block.slot))
+
+abbrev pub check_pending : Voter → Voter
+check_pending m =
+  let t : Voter = each try_notar m.pending m in
+  record t { pending = keep (unvoted t) m.pending }
+
+abbrev pub same_held : Held → Held → Bool
+same_held q r = same q.block r.block && same q.parent r.parent
+
+-- Behind those of its slot and of earlier slots, unless it is there already.
+abbrev pub insert_once : Held → List Held → List Held
+insert_once q [] = [ q ]
+insert_once q (x ∷ xs) =
+  cond (ltb q.block.slot x.block.slot) (q ∷ x ∷ xs)
+    (cond (same_held q x) (x ∷ xs) (x ∷ insert_once q xs))
+
+abbrev pub try_skip : ℕ → Voter → Voter
+try_skip k m = cond (leb m.root k && not (cell_voted (at m k))) (cast (skip k) m) m
+
+abbrev pub skip_window : ℕ → Voter → Voter
+skip_window k m = each try_skip (window k) m
+
+abbrev pub on_replayed : Held → Voter → Voter
+on_replayed q m =
+  cond (may_notar q m) (check_pending (try_notar q m))
+    (cond (cell_voted (at m q.block.slot)) m (record m { pending = insert_once q m.pending }))
+
+abbrev pub learn_certified : Block → Voter → Voter
+learn_certified b m =
+  let c : Cell = at m b.slot in
+  cond (has (eqb b.id) c.certified) m
+    (write b.slot (record c { certified = c.certified ++ [ b.id ] }) m)
+
+abbrev pub learn_ready : ℕ → Block → Voter → Voter
+learn_ready k p m =
+  let c : Cell = at m k in
+  cond (has (same p) c.ready) m (write k (record c { ready = c.ready ++ [ p ] }) m)
+
+abbrev pub on_timeout : ℕ → Voter → Voter
+on_timeout k m = cond (cell_voted (at m k)) m (skip_window k m)
+
+abbrev pub on_leader_timeout : ℕ → Voter → Voter
+on_leader_timeout k m = cond (cell_voted (at m k) || (at m k).shred) m (skip_window k m)
+
+abbrev pub on_safe_to_notar : Block → Voter → Voter
+on_safe_to_notar b m =
+  let t : Voter = skip_window b.slot m in
+  cond ((at t b.slot).final || has (eqb b.id) (at t b.slot).fallbacks) t (cast (notar_fallback b) t)
+
+abbrev pub on_safe_to_skip : ℕ → Voter → Voter
+on_safe_to_skip k m =
+  let t : Voter = skip_window k m in
+  cond ((at t k).final || (at t k).rescued) t (cast (skip_fallback k) t)
+
+abbrev pub on_rooted : ℕ → Voter → Voter
+on_rooted r m = record m {
+  root = r; cells = drop (r - m.root) m.cells;
+  pending = keep (λ (q : Held). ltb r q.block.slot) m.pending }
+
+-- The votes of a cell, sent again.
+abbrev pub given_votes : ℕ → Option ℕ → List Vote
+given_votes k none = []
+given_votes k (some i) = [ notarize (record { slot = k; id = i }) ]
+
+abbrev pub fallback_votes : ℕ → List ℕ → List Vote
+fallback_votes k [] = []
+fallback_votes k (i ∷ is) = notar_fallback (record { slot = k; id = i }) ∷ fallback_votes k is
+
+abbrev pub cell_votes : ℕ → Cell → List Vote
+cell_votes k c =
+  given_votes k c.chosen ++ cond c.skipped [ skip k ] [] ++ cond c.final [ finalize k ] []
+    ++ fallback_votes k c.fallbacks ++ cond c.rescued [ skip_fallback k ] []
+
+abbrev pub votes_after : ℕ → ℕ → List Cell → List Vote
+votes_after after k [] = []
+votes_after after k (c ∷ cs) = cond (ltb after k) (cell_votes k c) [] ++ votes_after after (suc k) cs
+
+-- The slot of an event, for those that the program ignores when they are too far from the root.
+abbrev pub reach : ℕ
+reach = 100000
+
+-- Not yet settled, and not too far ahead.
+abbrev pub near : ℕ → Voter → Voter → Voter
+near k m t = cond (ltb m.root k && ltb (k - m.root) reach) t m
+
+-- `restart` is not an event for the program: Guarded::open stands for it.
+abbrev pub react : Event → Voter → Voter
+react (replayed b p) m = near b.slot m (on_replayed (held b p) m)
+react (notarized b) m = near b.slot m (try_final b (learn_certified b m))
+react (parent_ready k p) m = near k m (check_pending (learn_ready k p m))
+react (timeout k) m = near k m (on_timeout k m)
+react (leader_timeout k) m = near k m (on_leader_timeout k m)
+react (first_shred k) m = near k m (write k (record (at m k) { shred = true }) m)
+react (safe_to_notar b) m = near b.slot m (on_safe_to_notar b m)
+react (safe_to_skip k) m = near k m (on_safe_to_skip k m)
+react (standstill k) m = cond (ltb k m.root) m (record m { out = m.out ++ votes_after k m.root m.cells })
+react (rooted r) m = cond (ltb m.root r) (on_rooted r m) m
+react restart m = m

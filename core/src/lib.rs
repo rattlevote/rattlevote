@@ -4,8 +4,8 @@
 //! Plain Rust, with the standard library alone. Rattle compiles it as it is, and proves that it has no
 //! undefined behavior (`BUILD.bazel`).
 //!
-//! That is all that is proved of this program. The theorems are about the specification, and that
-//! the program follows it is tested (`tests/`), and not proved yet. It may also panic.
+//! `voter` is also proved to send the votes of the specification, and never to panic: it is made from
+//! `voter/src/lib.rt`, where the proof is. The journal is only tested (`tests/`), and may panic.
 
 pub mod guarded;
 pub mod journal;

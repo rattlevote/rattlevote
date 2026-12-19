@@ -1,0 +1,132 @@
+-- What the values of the program mean to the rules.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from Rattle.voter.types use
+    Block, Cell, Event, Finalize, FirstShred, LeaderTimeout, NotarFallback, Notarize, Notarized,
+    ParentReady, Replayed, Rooted, SafeToNotar, SafeToSkip, Skip, SkipFallback, Standstill, Timeout,
+    Vote, Voter
+from RattleOwnership.References use RefValue
+from native.List use length, replicate
+from native.Bool use ltb
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+pub from votor.Spec use standstill, held, has, same, slot_of, starts_window
+pub from votor_proofs.Mirror use
+    cell_votes, on_leader_timeout, on_replayed, on_safe_to_notar, on_safe_to_skip, on_timeout, react,
+    at, blank, cast, cell_spoiled, cell_voted, check_pending, is, learn_certified, learn_ready, mark,
+    may_notar, on_rooted, skip_window, try_final, try_notar, try_skip
+pub from votor_proofs.Theorem use start
+pub from votor_proofs.Follow use SameVotes
+use votor.Spec as S
+use votor_proofs.Theorem as T
+use votor_proofs.Mirror as M
+
+-- A number for each two numbers, and for each list of them. No two have the same.
+abbrev pub pair : ℕ → ℕ → ℕ
+pair x y = (x + y) * (x + y) + x
+
+-- The rules know a block's id as a number. They only ask whether two are equal, so any numbers do, as
+-- long as two ids never share one. `number-eq` proves that of these.
+abbrev pub number : List ℕ → ℕ
+number [] = 0
+number (x ∷ xs) = suc (pair x (number xs))
+
+abbrev pub block : Block → S.Block
+block b = record { slot = b.slot; id = number b.id }
+
+abbrev pub numbers : List (List ℕ) → List ℕ
+numbers [] = []
+numbers (x ∷ xs) = number x ∷ numbers xs
+
+abbrev pub blocks : List Block → List S.Block
+blocks [] = []
+blocks (x ∷ xs) = block x ∷ blocks xs
+
+abbrev pub vote : Vote → S.Vote
+vote (Notarize b) = S.notarize (block b)
+vote (Skip k) = S.skip k
+vote (Finalize k) = S.finalize k
+vote (NotarFallback b) = S.notar_fallback (block b)
+vote (SkipFallback k) = S.skip_fallback k
+
+abbrev pub votes : List Vote → List S.Vote
+votes [] = []
+votes (x ∷ xs) = vote x ∷ votes xs
+
+abbrev pub choice : Option (List ℕ) → Option ℕ
+choice none = none
+choice (some x) = some (number x)
+
+abbrev pub cell : Cell → M.Cell
+cell c = record {
+  chosen = choice c.chosen; skipped = c.skipped; final = c.finalized; rescued = c.rescued;
+  shred = c.shred; fallbacks = numbers c.fallbacks; certified = numbers c.certified;
+  ready = blocks c.ready }
+
+abbrev pub cells : List Cell → List M.Cell
+cells [] = []
+cells (x ∷ xs) = cell x ∷ cells xs
+
+abbrev pub waiting : List (Block × Block) → List S.Held
+waiting [] = []
+waiting (x ∷ xs) = S.held (block x.0) (block x.1) ∷ waiting xs
+
+-- The program's state and the votes it has to send, as the mirror has them.
+abbrev pub voter : Voter → List Vote → M.Voter
+voter v out = record {
+  root = v.root; cells = cells v.cells; pending = waiting v.pending; out = votes out }
+
+abbrev pub mind : Voter → M.Voter
+mind v = voter v []
+
+abbrev pub from_root : ℕ → M.Voter
+from_root r = record { root = r; cells = []; pending = []; out = [] }
+
+-- A cell that is there, or a blank one.
+abbrev pub Shows : M.Cell → Option (RefValue Cell) → Type 0
+Shows c (some r) = cell r.now ≡ c
+Shows c none = blank ≡ c
+
+-- Blank cells up to slot k.
+abbrev pub grown : ℕ → M.Voter → M.Voter
+grown k m = record m {
+  cells = m.cells ++ replicate (suc (k - m.root) - length m.cells) blank }
+
+abbrev pub marked : S.Vote → M.Voter → M.Voter
+marked v m = M.write (S.slot_of v) (M.mark v (M.at m (S.slot_of v))) m
+
+abbrev pub shredded : ℕ → M.Voter → M.Voter
+shredded k m = M.write k (record (M.at m k) { shred = true }) m
+
+abbrev pub waits : S.Held → M.Voter → M.Voter
+waits q m = record m { pending = M.insert_once q m.pending }
+
+-- Every block that waits is of a slot after the root.
+abbrev pub AllLater : ℕ → List (Block × Block) → Type 0
+AllLater r [] = Unit
+AllLater r (x ∷ xs) = (r < x.0.slot) × AllLater r xs
+
+abbrev pub event : Event → S.Event
+event (Replayed b p) = S.replayed (block b) (block p)
+event (Notarized b) = S.notarized (block b)
+event (ParentReady k p) = S.parent_ready k (block p)
+event (Timeout k) = S.timeout k
+event (LeaderTimeout k) = S.leader_timeout k
+event (FirstShred k) = S.first_shred k
+event (SafeToNotar b) = S.safe_to_notar (block b)
+event (SafeToSkip k) = S.safe_to_skip k
+event (Standstill k) = S.standstill k
+event (Rooted k) = S.rooted k
+
+abbrev pub listens : ℕ → M.Voter → Bool
+listens k m = ltb m.root k && ltb (k - m.root) M.reach
+
+abbrev pub events : List Event → List S.Event
+events [] = []
+events (e ∷ es) = event e ∷ events es
+
+-- What the specification sends, for the events that the program listens to.
+abbrev pub votes_by_the_rules : S.Block → List S.Event → List S.Vote
+votes_by_the_rules g es = S.sent (S.start g) (T.listened (T.start g) es)

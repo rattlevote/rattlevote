@@ -1,0 +1,5 @@
+{
+  "name": "votor_proofs",
+  "mounts": { "votor": "../votor", "std": "../antt/lib", "native": "../antt/lib/native" },
+  "native-extensions": ["nat"]
+}

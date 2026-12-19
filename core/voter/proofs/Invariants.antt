@@ -1,0 +1,97 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use [], cond, drop, eqb, length, ltb, not, take, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from Rattle.voter.crate.given use
+    has_block-given, has_id-given, impl-Voter-check_pending-given, impl-Voter-grow-given,
+    cell_votes-given, replay-given, impl-Voter-on_standstill-given, impl-Voter-set_root-given, impl-Voter-wait-given
+from Rattle.voter.specs use
+    AllLater, at, blank, block, blocks, cell_voted, cells, has, held, mind, number, numbers, same,
+    cell, events, try_notar, voter, votes, waiting
+from native.List use replicate
+from votor.Spec use Held, keep
+from votor_proofs.Mirror use each, insert_once, unvoted
+use votor.Spec as S
+use votor_proofs.Theorem as T
+use votor_proofs.Mirror as M
+
+abbrev pub has_id {𝓁} : has_id-given {𝓁, _}
+has_id = record {
+  loop-x = λ now.
+    has (eqb (number now.id.now)) (numbers now.args.ids.now) ≡ has (eqb (number now.id.now)) (numbers now.x-iterator) }
+
+abbrev pub has_block {𝓁} : has_block-given {𝓁, _}
+has_block = record {
+  loop-x = λ now.
+    has (same (block now.block.now)) (blocks now.args.blocks.now)
+      ≡ has (same (block now.block.now)) (blocks now.x-iterator) }
+
+abbrev pub impl-Voter-grow {𝓁} : impl-Voter-grow-given {𝓁, _}
+impl-Voter-grow = record {
+  loop-self = λ now.
+    let old = now.args.self.old in
+    (cells now.self.old.cells ≡ cells old.cells ++ replicate (length now.self.old.cells - length old.cells) blank)
+    × (length old.cells ≤ length now.self.old.cells)
+    × ((length now.self.old.cells ≡ length old.cells) ⊎ (length now.self.old.cells ≤ suc now.at));
+  loop-self-measure = λ now. suc now.at - length now.self.cells }
+
+-- What is left to try gives what trying all gives.
+abbrev pub impl-Voter-check_pending {𝓁} : impl-Voter-check_pending-given {𝓁, _}
+impl-Voter-check_pending = record {
+  loop-i = λ now.
+    (each M.try_notar (waiting (drop now.i now.args.self.old.pending)) (voter now.self.old now.out.old)
+      ≡ each M.try_notar (waiting now.args.self.old.pending) (voter now.args.self.old now.args.out.old))
+    × (now.self.old.pending ≡ now.args.self.old.pending)
+    × (now.i-end ≡ length now.args.self.old.pending)
+    × (now.self.old.root ≡ now.args.self.old.root);
+  loop-q = λ now.
+    (waiting now.self.old.pending ++ keep (unvoted (mind now.self.old)) (waiting now.q-iterator)
+      ≡ keep (unvoted (mind now.self.old)) (waiting now.args.self.old.pending))
+    × AllLater now.self.old.root now.self.old.pending
+    × AllLater now.self.old.root now.q-iterator }
+
+abbrev pub impl-Voter-wait {𝓁} : impl-Voter-wait-given {𝓁, _}
+impl-Voter-wait = record {
+  loop-at = λ now.
+    let q = held (block now.block) (block now.parent) in
+    let all = now.args.self.old.pending in
+    (now.at ≤ length all)
+    × (insert_once q (waiting all) ≡ waiting (take now.at all) ++ insert_once q (waiting (drop now.at all)));
+  loop-at-measure = λ now. length now.self.pending - now.at }
+
+abbrev pub impl-Voter-set_root {𝓁} : impl-Voter-set_root-given {𝓁, _}
+impl-Voter-set_root = record {
+  loop-gone = λ now.
+    let far = now.args.root - now.args.self.old.root in
+    (now.gone ≤ far)
+    × (drop now.gone now.self.old.cells ≡ drop far now.args.self.old.cells)
+    × (length now.self.old.cells + (far - now.gone) ≤ length now.args.self.old.cells
+      ⊎ length now.self.old.cells ≡ 0);
+  loop-gone-measure = λ now. now.gone;
+  loop-q = λ now.
+    (waiting now.self.old.pending ++ keep (λ (q : Held). ltb now.root q.block.slot) (waiting now.q-iterator)
+      ≡ keep (λ (q : Held). ltb now.root q.block.slot) (waiting now.args.self.old.pending))
+    × AllLater now.root now.self.old.pending }
+
+abbrev pub cell_votes {𝓁} : cell_votes-given {𝓁, _}
+cell_votes = record {
+  loop-id = λ now.
+    let c = cell now.args.cell.now in
+    votes now.out.old ++ M.fallback_votes now.args.slot (numbers now.id-iterator)
+      ≡ votes now.args.out.old ++ M.given_votes now.args.slot c.chosen ++ cond c.skipped [ S.skip now.args.slot ] []
+        ++ cond c.final [ S.finalize now.args.slot ] [] ++ M.fallback_votes now.args.slot c.fallbacks }
+
+abbrev pub impl-Voter-on_standstill {𝓁} : impl-Voter-on_standstill-given {𝓁, _}
+impl-Voter-on_standstill = record {
+  loop-i = λ now.
+    let v = now.args.self.now in
+    (now.i-end ≡ length v.cells)
+    × (votes now.out.old ++ M.votes_after now.args.after (v.root + now.i) (cells (drop now.i v.cells))
+      ≡ votes now.args.out.old ++ M.votes_after now.args.after v.root (cells v.cells)) }
+
+abbrev pub replay {𝓁} : replay-given {𝓁, _}
+replay = record {
+  loop-event = λ now.
+    votes now.votes ++ T.sent (mind now.voter) (events now.event-iterator)
+      ≡ T.sent (T.start (block now.args.genesis)) (events now.args.events) }

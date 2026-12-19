@@ -1,7 +1,10 @@
 //! What to vote for: events in, votes out. No clock, no network, no disk. The tags [R..] are those
 //! of RULES.md.
+//!
+//! Made by voter/to_rust.py from voter/src/lib.rt, where this code is proved. Change it there.
 
 use std::collections::VecDeque;
+use std::mem;
 
 pub type Slot = u64;
 pub type Id = [u8; 32];
@@ -59,32 +62,87 @@ pub enum Fact {
 /// to ignore an event is always safe. (The specification and Agave have no such limit.)
 pub const REACH: Slot = 100_000;
 
-const SKIP: u8 = 1;
-const FINALIZE: u8 = 2;
-const SKIP_FALLBACK: u8 = 4;
-const SHRED: u8 = 8;
-
 /// All that is known of one slot.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Cell {
-    flags: u8,
-    notarized: Option<Id>,
-    notar_fallbacks: Vec<Id>,
+    chosen: Option<Id>,
+    skipped: bool,
+    finalized: bool,
+    rescued: bool,
+    shred: bool,
+    fallbacks: Vec<Id>,
     certified: Vec<Id>,
     ready: Vec<Block>,
 }
 
+fn same_id(a: &Id, b: &Id) -> bool {
+    a == b
+}
+
+fn same_block(a: &Block, b: &Block) -> bool {
+    a.slot == b.slot && same_id(&a.id, &b.id)
+}
+
+fn has_id(ids: &Vec<Id>, id: &Id) -> bool {
+    for x in ids {
+        if same_id(id, x) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_block(blocks: &Vec<Block>, block: &Block) -> bool {
+    for x in blocks {
+        if same_block(block, x) {
+            return true;
+        }
+    }
+    false
+}
+
+fn starts_window(slot: Slot) -> bool {
+    slot % 4 == 0 || slot == 1
+}
+
+fn is(chosen: &Option<Id>, id: &Id) -> bool {
+    match chosen {
+        Some(x) => same_id(x, id),
+        None => false,
+    }
+}
+
 impl Cell {
-    fn has(&self, flag: u8) -> bool {
-        self.flags & flag != 0
+    fn blank() -> Cell {
+        Cell {
+            chosen: None,
+            skipped: false,
+            finalized: false,
+            rescued: false,
+            shred: false,
+            fallbacks: Vec::new(),
+            certified: Vec::new(),
+            ready: Vec::new(),
+        }
     }
 
     fn voted(&self) -> bool {
-        self.notarized.is_some() || self.has(SKIP)
+        self.chosen.is_some() || self.skipped
     }
 
     fn spoiled(&self) -> bool {
-        self.has(SKIP | SKIP_FALLBACK) || !self.notar_fallbacks.is_empty()
+        self.skipped || self.rescued || !self.fallbacks.is_empty()
+    }
+
+    /// The cell of a vote's slot, after the vote.
+    fn mark(&mut self, vote: &Vote) {
+        match vote {
+            Vote::Notarize(b) => self.chosen = Some(b.id),
+            Vote::Skip(_) => self.skipped = true,
+            Vote::Finalize(_) => self.finalized = true,
+            Vote::NotarFallback(b) => self.fallbacks.push(b.id),
+            Vote::SkipFallback(_) => self.rescued = true,
+        }
     }
 }
 
@@ -99,66 +157,251 @@ pub struct Voter {
     facts: Vec<Fact>,
 }
 
-fn starts_window(slot: Slot) -> bool {
-    slot % 4 == 0 || slot == 1
-}
-
 impl Voter {
     /// A validator that knows of no vote and casts none before `root`.
     pub fn blank(root: Slot) -> Voter {
         Voter { root, cells: VecDeque::new(), pending: Vec::new(), facts: Vec::new() }
     }
 
-    /// [R21] The genesis block counts as voted for and certified.
-    pub fn start(genesis: Block) -> Voter {
-        let mut voter = Voter::blank(genesis.slot);
-        voter.learn(Fact::Voted(Vote::Notarize(genesis)));
-        voter.learn(Fact::Certified(genesis));
-        voter
-    }
-
     pub fn root(&self) -> Slot {
         self.root
     }
 
+    fn cell(&self, slot: Slot) -> Option<&Cell> {
+        if slot < self.root {
+            return None;
+        }
+        self.cells.get((slot - self.root) as usize)
+    }
+
+    fn voted(&self, slot: Slot) -> bool {
+        match self.cell(slot) {
+            Some(c) => c.voted(),
+            None => false,
+        }
+    }
+
+    /// Makes cells up to this slot's.
+    fn grow(&mut self, slot: Slot) {
+        let at = (slot - self.root) as usize;
+        while self.cells.len() <= at {
+            self.cells.push_back(Cell::blank());
+        }
+    }
+
+    /// [R21] The genesis block counts as voted for and certified.
+    pub fn start(genesis: Block) -> Voter {
+        let mut voter = Voter::blank(genesis.slot);
+        let vote = Vote::Notarize(genesis);
+        voter.remember(&vote);
+        voter.facts.push(Fact::Voted(vote));
+        if voter.certify(&genesis) {
+            voter.facts.push(Fact::Certified(genesis));
+        }
+        voter
+    }
+
     /// The facts since the last call, for the journal.
     pub fn take_facts(&mut self) -> Vec<Fact> {
-        std::mem::take(&mut self.facts)
+        mem::take(&mut self.facts)
+    }
+
+    fn remember(&mut self, vote: &Vote) {
+        let slot = vote.slot();
+        self.grow(slot);
+        self.cells[(slot - self.root) as usize].mark(vote);
+    }
+
+    /// Says whether this is new.
+    fn certify(&mut self, block: &Block) -> bool {
+        if let Some(c) = self.cell(block.slot) {
+            if has_id(&c.certified, &block.id) {
+                return false;
+            }
+        }
+        self.grow(block.slot);
+        self.cells[(block.slot - self.root) as usize].certified.push(block.id);
+        true
+    }
+
+    /// Says whether this is new.
+    fn prepare(&mut self, slot: Slot, parent: &Block) -> bool {
+        if let Some(c) = self.cell(slot) {
+            if has_block(&c.ready, parent) {
+                return false;
+            }
+        }
+        self.grow(slot);
+        self.cells[(slot - self.root) as usize].ready.push(*parent);
+        true
+    }
+
+    fn see_shred(&mut self, slot: Slot) {
+        self.grow(slot);
+        self.cells[(slot - self.root) as usize].shred = true;
+    }
+
+    /// [R5]
+    fn cast(&mut self, vote: Vote, out: &mut Vec<Vote>) {
+        self.remember(&vote);
+        self.facts.push(Fact::Voted(vote));
+        out.push(vote);
+    }
+
+    /// [R6]
+    fn try_final(&mut self, block: &Block, out: &mut Vec<Vote>) {
+        let may = match self.cell(block.slot) {
+            Some(c) => {
+                is(&c.chosen, &block.id)
+                    && !c.finalized
+                    && !c.spoiled()
+                    && has_id(&c.certified, &block.id)
+            }
+            None => false,
+        };
+        if may {
+            self.cast(Vote::Finalize(block.slot), out);
+        }
+    }
+
+    /// [R7]
+    fn may_notar(&self, block: &Block, parent: &Block) -> bool {
+        if self.voted(block.slot) {
+            return false;
+        }
+        if starts_window(block.slot) {
+            return match self.cell(block.slot) {
+                Some(c) => has_block(&c.ready, parent),
+                None => false,
+            };
+        }
+        if parent.slot >= block.slot || block.slot - parent.slot != 1 {
+            return false;
+        }
+        match self.cell(parent.slot) {
+            Some(c) => is(&c.chosen, &parent.id),
+            None => false,
+        }
+    }
+
+    /// Says whether it voted for the block.
+    fn try_notar(&mut self, block: &Block, parent: &Block, out: &mut Vec<Vote>) -> bool {
+        if !self.may_notar(block, parent) {
+            return false;
+        }
+        self.cast(Vote::Notarize(*block), out);
+        self.try_final(block, out);
+        true
+    }
+
+    /// [R8]
+    fn check_pending(&mut self, out: &mut Vec<Vote>) {
+        for i in 0..self.pending.len() {
+            let (block, parent) = self.pending[i];
+            self.try_notar(&block, &parent, out);
+        }
+        // A block of a slot that has its first vote can't be voted for any more.
+        let waiting = mem::take(&mut self.pending);
+        for q in waiting {
+            if !self.voted(q.0.slot) {
+                self.pending.push(q);
+            }
+        }
+    }
+
+    /// Behind the blocks of its slot and of earlier slots. The same block twice changes nothing.
+    fn wait(&mut self, block: Block, parent: Block) {
+        let mut at = 0;
+        while at < self.pending.len() && self.pending[at].0.slot <= block.slot {
+            if same_block(&block, &self.pending[at].0) && same_block(&parent, &self.pending[at].1) {
+                return;
+            }
+            at += 1;
+        }
+        self.pending.insert(at, (block, parent));
+    }
+
+    fn try_skip(&mut self, slot: Slot, out: &mut Vec<Vote>) {
+        if slot >= self.root && !self.voted(slot) {
+            self.cast(Vote::Skip(slot), out);
+        }
+    }
+
+    /// [R9]
+    fn skip_window(&mut self, slot: Slot, out: &mut Vec<Vote>) {
+        let first = slot / 4 * 4;
+        self.try_skip(first, out);
+        self.try_skip(first + 1, out);
+        self.try_skip(first + 2, out);
+        self.try_skip(first + 3, out);
+    }
+
+    /// [R19]
+    fn set_root(&mut self, root: Slot) {
+        let mut gone = root - self.root;
+        while gone > 0 && !self.cells.is_empty() {
+            self.cells.pop_front();
+            gone -= 1;
+        }
+        let waiting = mem::take(&mut self.pending);
+        self.root = root;
+        for q in waiting {
+            if q.0.slot > root {
+                self.pending.push(q);
+            }
+        }
     }
 
     /// The whole history, as facts that rebuild it.
     pub fn all_facts(&self) -> Vec<Fact> {
-        let mut facts = vec![Fact::Rooted(self.root)];
-        let mut slot = self.root;
-        for cell in &self.cells {
+        let mut facts = Vec::new();
+        facts.push(Fact::Rooted(self.root));
+        for i in 0..self.cells.len() {
+            let slot = self.root + i as Slot;
+            let cell = &self.cells[i];
             let mut votes = Vec::new();
             cell_votes(slot, cell, &mut votes);
-            facts.extend(votes.into_iter().map(Fact::Voted));
-            facts.extend(cell.certified.iter().map(|&id| Fact::Certified(Block { slot, id })));
-            facts.extend(cell.ready.iter().map(|&parent| Fact::Ready(slot, parent)));
-            slot += 1;
+            for vote in votes {
+                facts.push(Fact::Voted(vote));
+            }
+            for &id in &cell.certified {
+                facts.push(Fact::Certified(Block { slot, id }));
+            }
+            for &parent in &cell.ready {
+                facts.push(Fact::Ready(slot, parent));
+            }
         }
         facts
     }
 
     /// Puts a fact of the journal back. Returns false if it makes no sense here.
     pub fn recall(&mut self, fact: Fact) -> bool {
-        let slot = match fact {
-            Fact::Voted(vote) => vote.slot(),
-            Fact::Certified(block) => block.slot,
-            Fact::Ready(slot, _) => slot,
+        match fact {
+            Fact::Voted(vote) => {
+                if !self.in_reach(vote.slot()) {
+                    return false;
+                }
+                self.remember(&vote);
+            }
+            Fact::Certified(block) => {
+                if !self.in_reach(block.slot) {
+                    return false;
+                }
+                self.certify(&block);
+            }
+            Fact::Ready(slot, parent) => {
+                if !self.in_reach(slot) {
+                    return false;
+                }
+                self.prepare(slot, &parent);
+            }
             Fact::Rooted(slot) => {
                 if slot < self.root {
                     return false;
                 }
                 self.set_root(slot);
-                return true;
             }
-        };
-        if !self.in_reach(slot) {
-            return false;
         }
-        self.apply(fact);
         true
     }
 
@@ -166,245 +409,186 @@ impl Voter {
         slot >= self.root && slot - self.root < REACH
     }
 
-    fn cell(&self, slot: Slot) -> Option<&Cell> {
-        if slot < self.root {
-            return None;
-        }
-        usize::try_from(slot - self.root).ok().and_then(|at| self.cells.get(at))
+    /// [R10] Settled, or too far ahead.
+    fn ignores(&self, slot: Slot) -> bool {
+        slot <= self.root || slot - self.root >= REACH
     }
 
-    /// The slot has to be in reach.
-    fn cell_mut(&mut self, slot: Slot) -> &mut Cell {
-        let at = (slot - self.root) as usize;
-        while self.cells.len() <= at {
-            self.cells.push_back(Cell::default());
+    /// [R11]
+    fn on_replayed(&mut self, block: Block, parent: Block, out: &mut Vec<Vote>) {
+        if self.try_notar(&block, &parent, out) {
+            self.check_pending(out);
+            return;
         }
-        &mut self.cells[at]
-    }
-
-    fn apply(&mut self, fact: Fact) {
-        match fact {
-            Fact::Voted(vote) => {
-                let cell = self.cell_mut(vote.slot());
-                match vote {
-                    Vote::Notarize(b) => cell.notarized = Some(b.id),
-                    Vote::Skip(_) => cell.flags |= SKIP,
-                    Vote::Finalize(_) => cell.flags |= FINALIZE,
-                    Vote::NotarFallback(b) => cell.notar_fallbacks.push(b.id),
-                    Vote::SkipFallback(_) => cell.flags |= SKIP_FALLBACK,
-                }
-            }
-            Fact::Certified(b) => {
-                let cell = self.cell_mut(b.slot);
-                if !cell.certified.contains(&b.id) {
-                    cell.certified.push(b.id);
-                }
-            }
-            Fact::Ready(slot, parent) => {
-                let cell = self.cell_mut(slot);
-                if !cell.ready.contains(&parent) {
-                    cell.ready.push(parent);
-                }
-            }
-            Fact::Rooted(slot) => self.set_root(slot),
+        if !self.voted(block.slot) {
+            self.wait(block, parent);
         }
     }
 
-    fn learn(&mut self, fact: Fact) {
-        self.apply(fact);
-        self.facts.push(fact);
+    /// [R12]
+    fn on_notarized(&mut self, block: Block, out: &mut Vec<Vote>) {
+        if self.certify(&block) {
+            self.facts.push(Fact::Certified(block));
+        }
+        self.try_final(&block, out);
     }
 
-    /// [R5]
-    fn cast(&mut self, vote: Vote, out: &mut Vec<Vote>) {
-        self.learn(Fact::Voted(vote));
-        out.push(vote);
+    /// [R13]
+    fn on_parent_ready(&mut self, slot: Slot, parent: Block, out: &mut Vec<Vote>) {
+        if self.prepare(slot, &parent) {
+            self.facts.push(Fact::Ready(slot, parent));
+        }
+        self.check_pending(out);
     }
 
-    fn voted(&self, slot: Slot) -> bool {
-        self.cell(slot).is_some_and(Cell::voted)
-    }
-
-    fn voted_for(&self, block: Block) -> bool {
-        self.cell(block.slot).is_some_and(|c| c.notarized == Some(block.id))
-    }
-
-    /// [R6]
-    fn try_final(&mut self, block: Block, out: &mut Vec<Vote>) {
-        let may = self.cell(block.slot).is_some_and(|c| {
-            c.notarized == Some(block.id)
-                && !c.has(FINALIZE)
-                && !c.spoiled()
-                && c.certified.contains(&block.id)
-        });
-        if may {
-            self.cast(Vote::Finalize(block.slot), out);
+    /// [R14]
+    fn on_timeout(&mut self, slot: Slot, out: &mut Vec<Vote>) {
+        if !self.voted(slot) {
+            self.skip_window(slot, out);
         }
     }
 
-    /// [R7] Says whether it voted for the block.
-    fn try_notar(&mut self, block: Block, parent: Block, out: &mut Vec<Vote>) -> bool {
-        if self.voted(block.slot) {
-            return false;
-        }
-        let fits = if starts_window(block.slot) {
-            self.cell(block.slot).is_some_and(|c| c.ready.contains(&parent))
-        } else {
-            parent.slot.checked_add(1) == Some(block.slot) && self.voted_for(parent)
+    /// [R15]
+    fn on_leader_timeout(&mut self, slot: Slot, out: &mut Vec<Vote>) {
+        let stays = match self.cell(slot) {
+            Some(c) => c.voted() || c.shred,
+            None => false,
         };
-        if fits {
-            self.cast(Vote::Notarize(block), out);
-            self.try_final(block, out);
-        }
-        fits
-    }
-
-    /// [R8]
-    fn check_pending(&mut self, out: &mut Vec<Vote>) {
-        let waiting = std::mem::take(&mut self.pending);
-        for &(block, parent) in &waiting {
-            self.try_notar(block, parent, out);
-        }
-        // A block of a slot that has its first vote can't be voted for any more.
-        self.pending = waiting.into_iter().filter(|q| !self.voted(q.0.slot)).collect();
-    }
-
-    /// [R9]
-    fn skip_window(&mut self, slot: Slot, out: &mut Vec<Vote>) {
-        let first = slot / 4 * 4;
-        for at in 0..4 {
-            let Some(k) = first.checked_add(at) else { return };
-            if k >= self.root && !self.voted(k) {
-                self.cast(Vote::Skip(k), out);
-            }
+        if !stays {
+            self.skip_window(slot, out);
         }
     }
 
-    fn set_root(&mut self, root: Slot) {
-        let gone = usize::try_from(root - self.root).unwrap_or(usize::MAX).min(self.cells.len());
-        for _ in 0..gone {
-            self.cells.pop_front();
-        }
-        self.root = root;
-        self.pending.retain(|q| q.0.slot > root);
-    }
-
-    /// One event. The votes to send are added to `out`, in the order in which they were cast.
-    pub fn handle(&mut self, event: Event, out: &mut Vec<Vote>) {
-        let slot = match event {
-            Event::Replayed { block, .. } | Event::Notarized(block) | Event::SafeToNotar(block) => {
-                block.slot
-            }
-            Event::ParentReady { slot, .. }
-            | Event::Timeout(slot)
-            | Event::LeaderTimeout(slot)
-            | Event::FirstShred(slot)
-            | Event::SafeToSkip(slot)
-            | Event::Rooted(slot) => slot,
-            Event::Standstill(slot) => return self.standstill(slot, out),
+    /// [R16]
+    fn on_safe_to_notar(&mut self, block: Block, out: &mut Vec<Vote>) {
+        self.skip_window(block.slot, out);
+        let done = match self.cell(block.slot) {
+            Some(c) => c.finalized || has_id(&c.fallbacks, &block.id),
+            None => false,
         };
-        // [R10]
-        if slot <= self.root {
-            return;
+        if !done {
+            self.cast(Vote::NotarFallback(block), out);
         }
-        if let Event::Rooted(_) = event {
-            // [R19] Facts about older slots are of no use any more.
-            self.learn(Fact::Rooted(slot));
-            return;
-        }
-        if !self.in_reach(slot) {
-            return;
-        }
-        match event {
-            // [R11]
-            Event::Replayed { block, parent } => {
-                if self.try_notar(block, parent, out) {
-                    self.check_pending(out);
-                } else if !self.voted(slot) {
-                    let at = self.pending.partition_point(|q| q.0.slot <= slot);
-                    // The same block twice changes nothing.
-                    if !self.pending.contains(&(block, parent)) {
-                        self.pending.insert(at, (block, parent));
-                    }
-                }
-            }
-            // [R12]
-            Event::Notarized(block) => {
-                if !self.cell(slot).is_some_and(|c| c.certified.contains(&block.id)) {
-                    self.learn(Fact::Certified(block));
-                }
-                self.try_final(block, out);
-            }
-            // [R13]
-            Event::ParentReady { parent, .. } => {
-                if !self.cell(slot).is_some_and(|c| c.ready.contains(&parent)) {
-                    self.learn(Fact::Ready(slot, parent));
-                }
-                self.check_pending(out);
-            }
-            // [R14]
-            Event::Timeout(_) => {
-                if !self.voted(slot) {
-                    self.skip_window(slot, out);
-                }
-            }
-            // [R15]
-            Event::LeaderTimeout(_) => {
-                if !self.cell(slot).is_some_and(|c| c.voted() || c.has(SHRED)) {
-                    self.skip_window(slot, out);
-                }
-            }
-            Event::FirstShred(_) => self.cell_mut(slot).flags |= SHRED,
-            // [R16]
-            Event::SafeToNotar(block) => {
-                self.skip_window(slot, out);
-                let done = self
-                    .cell(slot)
-                    .is_some_and(|c| c.has(FINALIZE) || c.notar_fallbacks.contains(&block.id));
-                if !done {
-                    self.cast(Vote::NotarFallback(block), out);
-                }
-            }
-            // [R17]
-            Event::SafeToSkip(_) => {
-                self.skip_window(slot, out);
-                if !self.cell(slot).is_some_and(|c| c.has(FINALIZE | SKIP_FALLBACK)) {
-                    self.cast(Vote::SkipFallback(slot), out);
-                }
-            }
-            Event::Rooted(_) | Event::Standstill(_) => {}
+    }
+
+    /// [R17]
+    fn on_safe_to_skip(&mut self, slot: Slot, out: &mut Vec<Vote>) {
+        self.skip_window(slot, out);
+        let done = match self.cell(slot) {
+            Some(c) => c.finalized || c.rescued,
+            None => false,
+        };
+        if !done {
+            self.cast(Vote::SkipFallback(slot), out);
         }
     }
 
     /// [R18] Old votes, sent again by order of slot.
-    fn standstill(&self, after: Slot, out: &mut Vec<Vote>) {
+    fn on_standstill(&self, after: Slot, out: &mut Vec<Vote>) {
         if after < self.root {
             return;
         }
-        let mut slot = self.root;
-        for cell in &self.cells {
+        for i in 0..self.cells.len() {
+            let slot = self.root + i as Slot;
             if slot > after {
-                cell_votes(slot, cell, out);
+                cell_votes(slot, &self.cells[i], out);
             }
-            slot += 1;
+        }
+    }
+
+    /// One event. The votes to send are added to `out`, in the order in which they were cast.
+    pub fn handle(&mut self, event: Event, out: &mut Vec<Vote>) {
+        match event {
+            Event::Replayed { block, parent } => {
+                if !self.ignores(block.slot) {
+                    self.on_replayed(block, parent, out);
+                }
+                return;
+            }
+            Event::Notarized(block) => {
+                if !self.ignores(block.slot) {
+                    self.on_notarized(block, out);
+                }
+                return;
+            }
+            Event::ParentReady { slot, parent } => {
+                if !self.ignores(slot) {
+                    self.on_parent_ready(slot, parent, out);
+                }
+                return;
+            }
+            Event::Timeout(slot) => {
+                if !self.ignores(slot) {
+                    self.on_timeout(slot, out);
+                }
+                return;
+            }
+            Event::LeaderTimeout(slot) => {
+                if !self.ignores(slot) {
+                    self.on_leader_timeout(slot, out);
+                }
+                return;
+            }
+            Event::FirstShred(slot) => {
+                if !self.ignores(slot) {
+                    self.see_shred(slot);
+                }
+                return;
+            }
+            Event::SafeToNotar(block) => {
+                if !self.ignores(block.slot) {
+                    self.on_safe_to_notar(block, out);
+                }
+                return;
+            }
+            Event::SafeToSkip(slot) => {
+                if !self.ignores(slot) {
+                    self.on_safe_to_skip(slot, out);
+                }
+                return;
+            }
+            Event::Standstill(slot) => {
+                self.on_standstill(slot, out);
+                return;
+            }
+            Event::Rooted(slot) => {
+                // Facts about older slots are of no use any more.
+                if slot > self.root {
+                    self.set_root(slot);
+                    self.facts.push(Fact::Rooted(slot));
+                }
+                return;
+            }
         }
     }
 }
 
 fn cell_votes(slot: Slot, cell: &Cell, out: &mut Vec<Vote>) {
-    if let Some(id) = cell.notarized {
+    if let Some(id) = cell.chosen {
         out.push(Vote::Notarize(Block { slot, id }));
     }
-    if cell.has(SKIP) {
+    if cell.skipped {
         out.push(Vote::Skip(slot));
     }
-    if cell.has(FINALIZE) {
+    if cell.finalized {
         out.push(Vote::Finalize(slot));
     }
-    for &id in &cell.notar_fallbacks {
+    for &id in &cell.fallbacks {
         out.push(Vote::NotarFallback(Block { slot, id }));
     }
-    if cell.has(SKIP_FALLBACK) {
+    if cell.rescued {
         out.push(Vote::SkipFallback(slot));
     }
+}
+
+/// All the votes for these events, from the genesis block on: what `Voter` is proved by.
+pub fn replay(genesis: Block, events: Vec<Event>) -> Vec<Vote> {
+    let mut voter = Voter::start(genesis);
+    let mut votes = Vec::new();
+    for event in events {
+        let mut out = Vec::new();
+        voter.handle(event, &mut out);
+        votes.append(&mut out);
+    }
+    votes
 }

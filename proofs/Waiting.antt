@@ -1,0 +1,389 @@
+-- The blocks that wait. The specification keeps a block that came twice, and the blocks of skipped
+-- slots. The program does not. Neither changes a vote.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.Nat use le_refl, le_trans
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from votor.Spec use
+    Block, Held, Vote, finalize, has, insert_held, keep, notarize, opens, same, slot_of, starts_window
+from votor_proofs.Agree use All, at-cast, cast-other, has-snoc
+from votor_proofs.Mirror use
+    Cell, Voter, at, cast, cell_voted, each, insert_once, mark, may_final, may_notar, same_held,
+    try_final, try_notar, unvoted
+
+-- Lists of waiting blocks ---------------------------------------------------------------------------
+
+-- In order of slot, from slot n on.
+abbrev pub Asc : ℕ → List Held → Type 0
+Asc n [] = Unit
+Asc n (q ∷ qs) = (n ≤ q.block.slot) × Asc q.block.slot qs
+
+abbrev pub other : Held → Held → Bool
+other q r = not (same_held q r)
+
+-- The first of each.
+abbrev pub once : List Held → List Held
+once [] = []
+once (q ∷ qs) = q ∷ keep (other q) (once qs)
+
+same-held-eq : (q r : Held) → same_held q r ≡ true → q ≡ r
+same-held-eq q r e = grind_qf
+
+same-held-self : (q : Held) → same_held q q ≡ true
+same-held-self q = grind
+
+pub keep-keep : {A : Type 0} (f g : A → Bool) (xs : List A)
+    → ((x : A) → f x ≡ true → g x ≡ true) → keep f (keep g xs) ≡ keep f xs
+keep-keep f g [] h = refl
+keep-keep f g (x ∷ xs) h = go (keep-keep f g xs h) (f x) (g x) refl refl
+  where
+    go : keep f (keep g xs) ≡ keep f xs → (a b : Bool) → f x ≡ a → g x ≡ b → keep f (keep g (x ∷ xs)) ≡ keep f (x ∷ xs)
+    go rec a true p q = grind_qf only (rec, q)
+    go rec true false p q = absurd (grind_qf only (h x p, q))
+    go rec false false p q = grind_qf only (rec, p, q)
+
+pub keep-swap : {A : Type 0} (f g : A → Bool) (xs : List A) → keep f (keep g xs) ≡ keep g (keep f xs)
+keep-swap f g [] = refl
+keep-swap f g (x ∷ xs) = go (keep-swap f g xs) (f x) (g x) refl refl
+  where
+    go : keep f (keep g xs) ≡ keep g (keep f xs) → (a b : Bool) → f x ≡ a → g x ≡ b → keep f (keep g (x ∷ xs)) ≡ keep g (keep f (x ∷ xs))
+    go rec a b p q = grind_qf only (rec, p, q)
+
+pub keep-ext : {A : Type 0} (f g : A → Bool) (xs : List A) → ((x : A) → f x ≡ g x) → keep f xs ≡ keep g xs
+keep-ext f g [] h = refl
+keep-ext f g (x ∷ xs) h = grind_qf only (h x, keep-ext f g xs h)
+
+-- Taking out all copies of a block that does not pass changes nothing.
+keep-without : (f : Held → Bool) (q : Held) (xs : List Held)
+    → f q ≡ false → keep f (keep (other q) xs) ≡ keep f xs
+keep-without f q xs e = keep-keep f (other q) xs (λ r p. go r p (same_held q r) refl)
+  where
+    go : (r : Held) → f r ≡ true → (b : Bool) → same_held q r ≡ b → other q r ≡ true
+    go r p true s = absurd (grind_qf only (e, p, ap f (same-held-eq q r s)))
+    go r p false s = ap not s
+
+pub once-keep : (f : Held → Bool) (xs : List Held) → once (keep f xs) ≡ keep f (once xs)
+once-keep f [] = refl
+once-keep f (x ∷ xs) = go (once-keep f xs) (f x) refl
+  where
+    go : once (keep f xs) ≡ keep f (once xs) → (b : Bool) → f x ≡ b → once (keep f (x ∷ xs)) ≡ keep f (once (x ∷ xs))
+    go rec true e = grind_qf only (e, ap (keep (other x)) rec, keep-swap (other x) f (once xs))
+    go rec false e = grind_qf only (e, rec, keep-without f x (once xs) e)
+
+pub asc-low : (n m : ℕ) (xs : List Held) → n ≤ m → Asc m xs → Asc n xs
+asc-low n m [] h a = tt
+asc-low n m (x ∷ xs) h a = (omega (h, a.0), a.1)
+
+pub asc-keep : (f : Held → Bool) (n : ℕ) (xs : List Held) → Asc n xs → Asc n (keep f xs)
+asc-keep f n [] a = tt
+asc-keep f n (x ∷ xs) a =
+  go (asc-keep f x.block.slot xs a.1) (asc-keep f n xs (asc-low n x.block.slot xs a.0 a.1)) (f x)
+  where
+    go : Asc x.block.slot (keep f xs) → Asc n (keep f xs) → (b : Bool) → Asc n (cond b (x ∷ keep f xs) (keep f xs))
+    go near far true = (a.0, near)
+    go near far false = far
+
+pub asc-once : (n : ℕ) (xs : List Held) → Asc n xs → Asc n (once xs)
+asc-once n [] a = tt
+asc-once n (x ∷ xs) a = (a.0, asc-keep (other x) x.block.slot (once xs) (asc-once x.block.slot xs a.1))
+
+pub asc-all : (n : ℕ) (xs : List Held) → Asc n xs → All (λ (q : Held). n ≤ q.block.slot) xs
+asc-all n [] a = tt
+asc-all n (x ∷ xs) a = (a.0, asc-all n xs (asc-low n x.block.slot xs a.0 a.1))
+
+-- A new block goes to its place in both lists.
+pub asc-insert : (n : ℕ) (q : Held) (xs : List Held) → n ≤ q.block.slot → Asc n xs → Asc n (insert_held q xs)
+asc-insert n q [] h a = (h, tt)
+asc-insert n q (x ∷ xs) h a =
+  go (λ l. asc-insert x.block.slot q xs l a.1) (ltb q.block.slot x.block.slot) refl
+  where
+    go : (x.block.slot ≤ q.block.slot → Asc x.block.slot (insert_held q xs)) → (b : Bool) → ltb q.block.slot x.block.slot ≡ b
+        → Asc n (cond b (q ∷ x ∷ xs) (x ∷ insert_held q xs))
+    go rec true e = (h, (grind, a.1))
+    go rec false e = (a.0, rec grind)
+
+pub asc-insert-once : (n : ℕ) (q : Held) (xs : List Held) → n ≤ q.block.slot → Asc n xs → Asc n (insert_once q xs)
+asc-insert-once n q [] h a = (h, tt)
+asc-insert-once n q (x ∷ xs) h a =
+  go (λ l. asc-insert-once x.block.slot q xs l a.1) (ltb q.block.slot x.block.slot) (same_held q x) refl
+  where
+    go : (x.block.slot ≤ q.block.slot → Asc x.block.slot (insert_once q xs)) → (b c : Bool) → ltb q.block.slot x.block.slot ≡ b
+        → Asc n (cond b (q ∷ x ∷ xs) (cond c (x ∷ xs) (x ∷ insert_once q xs)))
+    go rec true c e = (h, (grind, a.1))
+    go rec false true e = a
+    go rec false false e = (a.0, rec grind)
+
+-- A block is not behind one of a later slot.
+keep-all : (q : Held) (n : ℕ) (xs : List Held) → suc q.block.slot ≤ n → Asc n xs → keep (other q) xs ≡ xs
+keep-all q n [] h a = refl
+keep-all q n (x ∷ xs) h a =
+  let o : other q x ≡ true = grind (a.0, h) in
+  grind_qf only (o, keep-all q x.block.slot xs (omega (h, a.0)) a.1)
+
+at-head : (q : Held) (ys : List Held) → Asc (suc q.block.slot) ys
+    → (insert_once q ys ≡ q ∷ ys) × (insert_held q ys ≡ q ∷ ys)
+at-head q [] a = (refl, refl)
+at-head q (y ∷ ys) a =
+  let l : ltb q.block.slot y.block.slot ≡ true = grind (a.0) in (grind_qf only (l), grind_qf only (l))
+
+-- A filter that lets q through may come before or after q is put in.
+insert-once-keep : (f : Held → Bool) (n : ℕ) (q : Held) (xs : List Held)
+    → f q ≡ true → Asc n xs → keep f (insert_once q xs) ≡ insert_once q (keep f xs)
+insert-once-keep f n q [] e a = grind_qf only (e)
+insert-once-keep f n q (x ∷ xs) e a =
+  go (insert-once-keep f x.block.slot q xs e a.1) (ltb q.block.slot x.block.slot) (same_held q x) (f x)
+    refl refl refl
+  where
+    go : keep f (insert_once q xs) ≡ insert_once q (keep f xs)
+        → (b c d : Bool) → ltb q.block.slot x.block.slot ≡ b → same_held q x ≡ c → f x ≡ d
+        → keep f (insert_once q (x ∷ xs)) ≡ insert_once q (keep f (x ∷ xs))
+    go rec true c d p s u =
+      let low : Asc (suc q.block.slot) (x ∷ xs) = (grind, a.1) in
+      let h : _ ≡ _ = (at-head q (keep f (x ∷ xs)) (asc-keep f (suc q.block.slot) (x ∷ xs) low)).0 in
+      grind_qf only (p, e, h)
+    go rec false true true p s u = grind_qf only (p, s, u)
+    go rec false false true p s u = grind_qf only (p, s, u, rec)
+    go rec false true false p s u = absurd (grind_qf only (e, u, ap f (same-held-eq q x s)))
+    go rec false false false p s u = grind_qf only (p, s, u, rec)
+
+insert-held-keep : (f : Held → Bool) (n : ℕ) (q : Held) (xs : List Held)
+    → f q ≡ true → Asc n xs → keep f (insert_held q xs) ≡ insert_held q (keep f xs)
+insert-held-keep f n q [] e a = grind_qf only (e)
+insert-held-keep f n q (x ∷ xs) e a =
+  go (insert-held-keep f x.block.slot q xs e a.1) (ltb q.block.slot x.block.slot) (f x) refl refl
+  where
+    go : keep f (insert_held q xs) ≡ insert_held q (keep f xs)
+        → (b d : Bool) → ltb q.block.slot x.block.slot ≡ b → f x ≡ d
+        → keep f (insert_held q (x ∷ xs)) ≡ insert_held q (keep f (x ∷ xs))
+    go rec true d p u =
+      let low : Asc (suc q.block.slot) (x ∷ xs) = (grind, a.1) in
+      let h : _ ≡ _ = (at-head q (keep f (x ∷ xs)) (asc-keep f (suc q.block.slot) (x ∷ xs) low)).1 in
+      grind_qf only (p, e, h)
+    go rec false true p u = grind_qf only (p, u, rec)
+    go rec false false p u = grind_qf only (p, u, rec)
+
+-- One that does not let q through never sees it.
+insert-unseen : (f : Held → Bool) (q : Held) (xs : List Held)
+    → f q ≡ false → keep f (insert_once q xs) ≡ keep f xs
+insert-unseen f q [] e = grind_qf only (e)
+insert-unseen f q (x ∷ xs) e = grind_qf only (e, insert-unseen f q xs e)
+
+once-insert : (n : ℕ) (q : Held) (xs : List Held)
+    → Asc n xs → once (insert_held q xs) ≡ insert_once q (once xs)
+once-insert n q [] a = refl
+once-insert n q (x ∷ xs) a =
+  go (once-insert x.block.slot q xs a.1) (ltb q.block.slot x.block.slot) (same_held q x) refl refl
+  where
+    go : once (insert_held q xs) ≡ insert_once q (once xs)
+        → (b c : Bool) → ltb q.block.slot x.block.slot ≡ b → same_held q x ≡ c
+        → once (insert_held q (x ∷ xs)) ≡ insert_once q (once (x ∷ xs))
+    go rec true c p s =
+      let low : Asc (suc q.block.slot) (x ∷ xs) = (grind, a.1) in
+      let h : _ ≡ _ =
+        keep-all q (suc q.block.slot) (once (x ∷ xs)) (le_refl _) (asc-once (suc q.block.slot) (x ∷ xs) low) in
+      grind_qf only (p, h)
+    go rec false true p s =
+      let h : keep (other q) (insert_once q (once xs)) ≡ keep (other q) (once xs) =
+        insert-unseen (other q) q (once xs) (ap not (same-held-self q)) in
+      let e : q ≡ x = same-held-eq q x s in
+      let g : keep (other x) (insert_once q (once xs)) ≡ keep (other x) (once xs) =
+        grind_qf only (h, ap other e) in
+      grind_qf only (p, s, g, ap (keep (other x)) rec)
+    go rec false false p s =
+      let o : other x q ≡ true = grind in
+      let h : _ ≡ _ = insert-once-keep (other x) x.block.slot q (once xs) o
+        (asc-once x.block.slot xs a.1) in
+      grind_qf only (p, s, h, ap (keep (other x)) rec)
+
+-- What the two lists have in common: the program's is the other without copies, as far as blocks go
+-- that can still be voted for.
+abbrev pub Alike : (Held → Bool) → List Held → List Held → Type 0
+Alike f ps qs = keep f ps ≡ once (keep f qs)
+
+pub alike-insert : (f : Held → Bool) (n : ℕ) (q : Held) (ps qs : List Held)
+    → f q ≡ true → Asc n ps → Asc n qs → Alike f ps qs → Alike f (insert_once q ps) (insert_held q qs)
+alike-insert f n q ps qs e a b h =
+  insert-once-keep f n q ps e a ∙ ap (insert_once q) h
+    ∙ sym (once-insert n q (keep f qs) (asc-keep f n qs b)) ∙ ap once (sym (insert-held-keep f n q qs e b))
+
+-- Fewer blocks can be voted for.
+pub alike-less : (f g : Held → Bool) (ps qs : List Held)
+    → ((q : Held) → f q ≡ true → g q ≡ true) → Alike g ps qs → Alike f ps qs
+alike-less f g ps qs le h =
+  sym (keep-keep f g ps le) ∙ ap (keep f) h ∙ sym (once-keep f (keep g qs))
+    ∙ ap once (keep-keep f g qs le)
+
+-- Trying blocks in turn -----------------------------------------------------------------------------
+
+notar-stuck : (q : Held) (m : Voter) → may_notar q m ≡ false → try_notar q m ≡ m
+notar-stuck q m e = grind_qf only (e)
+
+-- After a vote to notarize, whether or not a vote to finalize follows.
+after-notar : (P : Voter → Type 0) (q : Held) (m : Voter)
+    → P (cast (notarize q.block) m)
+    → P (cast (finalize q.block.slot) (cast (notarize q.block) m))
+    → may_notar q m ≡ true → P (try_notar q m)
+after-notar P q m a b e = rw e (go (may_final q.block (cast (notarize q.block) m)))
+  where
+    go : (t : Bool)
+        → P (cond t (cast (finalize q.block.slot) (cast (notarize q.block) m)) (cast (notarize q.block) m))
+    go true = b
+    go false = a
+
+pub notar-root : (q : Held) (m : Voter) → (try_notar q m).root ≡ m.root
+notar-root q m = go (may_notar q m) refl
+  where
+    go : (t : Bool) → may_notar q m ≡ t → (try_notar q m).root ≡ m.root
+    go true e = after-notar (λ t. t.root ≡ m.root) q m refl refl e
+    go false e = rw (notar-stuck q m e) refl
+
+pub notar-other : (q : Held) (m : Voter) (k : ℕ)
+    → m.root ≤ q.block.slot → eqb k q.block.slot ≡ false → at (try_notar q m) k ≡ at m k
+notar-other q m k le n = go (may_notar q m) refl
+  where
+    v : Vote
+    v = notarize q.block
+    first : at (cast (notarize q.block) m) k ≡ at m k
+    first = cast-other m (notarize q.block) k le n
+    go : (t : Bool) → may_notar q m ≡ t → at (try_notar q m) k ≡ at m k
+    go true e = after-notar (λ t. at t k ≡ at m k) q m first
+      (cast-other (cast (notarize q.block) m) (finalize q.block.slot) k le n ∙ first) e
+    go false e = rw (notar-stuck q m e) refl
+
+self : (k : ℕ) → eqb k k ≡ true
+self k = grind
+
+pub notar-votes : (q : Held) (m : Voter)
+    → m.root ≤ q.block.slot → may_notar q m ≡ true → cell_voted (at (try_notar q m) q.block.slot) ≡ true
+notar-votes q m le e = after-notar (λ t. cell_voted (at t q.block.slot) ≡ true) q m first second e
+  where
+    first : cell_voted (at (cast (notarize q.block) m) q.block.slot) ≡ true
+    first = rw (at-cast m (notarize q.block) q.block.slot le, self q.block.slot) refl
+    second : cell_voted (at (cast (finalize q.block.slot) (cast (notarize q.block) m)) q.block.slot) ≡ true
+    second =
+      rw (at-cast (cast (notarize q.block) m) (finalize q.block.slot) q.block.slot le, self q.block.slot)
+        first
+
+-- A slot that has its first vote keeps it.
+pub notar-keeps : (q : Held) (m : Voter) (k : ℕ)
+    → m.root ≤ q.block.slot → cell_voted (at m k) ≡ true → cell_voted (at (try_notar q m) k) ≡ true
+notar-keeps q m k le v = go (may_notar q m) (eqb k q.block.slot) refl refl
+  where
+    go : (a b : Bool) → may_notar q m ≡ a → eqb k q.block.slot ≡ b
+        → cell_voted (at (try_notar q m) k) ≡ true
+    go true true e f = let p : k ≡ q.block.slot = grind in rw p (notar-votes q m le e)
+    go true false e f = rw (notar-other q m k le f) v
+    go false b e f = rw (notar-stuck q m e) v
+
+pub notar-done : (q : Held) (m : Voter) → m.root ≤ q.block.slot → may_notar q (try_notar q m) ≡ false
+notar-done q m le = go (may_notar q m) refl
+  where
+    go : (a : Bool) → may_notar q m ≡ a → may_notar q (try_notar q m) ≡ false
+    go true e = grind_qf only (notar-votes q m le e)
+    go false e = rw (notar-stuck q m e) e
+
+-- A block that can't be voted for now can't be after a block of its slot or of a later one.
+notar-later : (q r : Held) (m : Voter)
+    → m.root ≤ q.block.slot → q.block.slot ≤ r.block.slot
+    → may_notar q m ≡ false → may_notar q (try_notar r m) ≡ false
+notar-later q r m le later never = go (may_notar r m) (eqb q.block.slot r.block.slot) refl refl
+  where
+    far : m.root ≤ r.block.slot
+    far = omega
+    go : (a b : Bool) → may_notar r m ≡ a → eqb q.block.slot r.block.slot ≡ b
+        → may_notar q (try_notar r m) ≡ false
+    go true true e f =
+      let p : q.block.slot ≡ r.block.slot = grind in
+      let v : cell_voted (at (try_notar r m) q.block.slot) ≡ true = rw p (notar-votes r m far e) in
+      grind_qf only (v)
+    go true false e f =
+      let here : at (try_notar r m) q.block.slot ≡ at m q.block.slot =
+        notar-other r m q.block.slot far f in
+      before (eqb (suc q.parent.slot) q.block.slot) refl here
+      where
+        before : (c : Bool) → eqb (suc q.parent.slot) q.block.slot ≡ c
+            → at (try_notar r m) q.block.slot ≡ at m q.block.slot
+            → may_notar q (try_notar r m) ≡ false
+        before true g here =
+          let there : at (try_notar r m) q.parent.slot ≡ at m q.parent.slot =
+            notar-other r m q.parent.slot far grind in
+          grind_qf only (never, here, there, g)
+        before false g here = grind_qf only (never, here, g)
+    go false b e f = rw (notar-stuck r m e) never
+
+-- A filter that drops only blocks of slots that have their first vote.
+each-keep : (f : Held → Bool) (xs : List Held) (m : Voter)
+    → All (λ (q : Held). m.root ≤ q.block.slot) xs
+    → ((q : Held) → f q ≡ false → cell_voted (at m q.block.slot) ≡ true)
+    → each try_notar (keep f xs) m ≡ each try_notar xs m
+each-keep f [] m a h = refl
+each-keep f (x ∷ xs) m a h =
+  go (f x) refl
+    (each-keep f xs (try_notar x m) (rw (notar-root x m) a.1)
+      (λ q e. notar-keeps x m q.block.slot a.0 (h q e)))
+    
+  where
+    go : (b : Bool) → f x ≡ b
+        → each try_notar (keep f xs) (try_notar x m) ≡ each try_notar xs (try_notar x m)
+        → each try_notar (keep f (x ∷ xs)) m ≡ each try_notar (x ∷ xs) m
+    go true e rec = rw e rec
+    go false e rec =
+      let s : try_notar x m ≡ m = notar-stuck x m (grind_qf only (h x e)) in
+      rw e (ap (each try_notar (keep f xs)) (sym s) ∙ rec)
+
+-- Further copies of a block that was tried.
+each-others : (q : Held) (n : ℕ) (xs : List Held) (m : Voter)
+    → m.root ≤ q.block.slot → q.block.slot ≤ n → Asc n xs → may_notar q m ≡ false
+    → each try_notar (keep (other q) xs) m ≡ each try_notar xs m
+each-others q n [] m le h a never = refl
+each-others q n (x ∷ xs) m le h a never =
+  go (same_held q x) refl
+    (each-others q x.block.slot xs (try_notar x m) (rw (notar-root x m) le) (omega (h, a.0)) a.1
+      (notar-later q x m le (omega (h, a.0)) never))
+  where
+    go : (b : Bool) → same_held q x ≡ b
+        → each try_notar (keep (other q) xs) (try_notar x m) ≡ each try_notar xs (try_notar x m)
+        → each try_notar (keep (other q) (x ∷ xs)) m ≡ each try_notar (x ∷ xs) m
+    go true e rec =
+      let s : try_notar x m ≡ m =
+        notar-stuck x m (ap (λ r. may_notar r m) (sym (same-held-eq q x e)) ∙ never) in
+      rw e (ap (each try_notar (keep (other q) xs)) (sym s) ∙ rec)
+    go false e rec = rw e rec
+
+each-once : (n : ℕ) (xs : List Held) (m : Voter)
+    → m.root ≤ n → Asc n xs → each try_notar (once xs) m ≡ each try_notar xs m
+each-once n [] m le a = refl
+each-once n (x ∷ xs) m le a =
+  let low : m.root ≤ x.block.slot = omega (le, a.0) in
+  each-others x x.block.slot (once xs) (try_notar x m) (rw (notar-root x m) low) (le_refl _)
+      (asc-once x.block.slot xs a.1) (notar-done x m low)
+    ∙ each-once x.block.slot xs (try_notar x m) (rw (notar-root x m) low) a.1
+
+-- So the program, which tries its own list, does what it would do with the specification's.
+pub each-alike : (n : ℕ) (ps qs : List Held) (m : Voter)
+    → m.root ≤ n → Asc n ps → Asc n qs → Alike (unvoted m) ps qs
+    → each try_notar ps m ≡ each try_notar qs m
+each-alike n ps qs m le a b h =
+  sym (each-keep (unvoted m) ps m (low ps a) gone)
+    ∙ ap (λ l. each try_notar l m) h
+    ∙ each-once n (keep (unvoted m) qs) m le (asc-keep (unvoted m) n qs b)
+    ∙ each-keep (unvoted m) qs m (low qs b) gone
+  where
+    low : (xs : List Held) → Asc n xs → All (λ (q : Held). m.root ≤ q.block.slot) xs
+    low xs c = asc-all m.root xs (asc-low m.root n xs le c)
+    gone : (q : Held) → unvoted m q ≡ false → cell_voted (at m q.block.slot) ≡ true
+    gone q e = grind_qf only (e)
+
+pub each-root : (xs : List Held) (m : Voter) → (each try_notar xs m).root ≡ m.root
+each-root [] m = refl
+each-root (x ∷ xs) m = each-root xs (try_notar x m) ∙ notar-root x m
+
+pub each-keeps : (xs : List Held) (m : Voter) (k : ℕ)
+    → All (λ (q : Held). m.root ≤ q.block.slot) xs
+    → cell_voted (at m k) ≡ true → cell_voted (at (each try_notar xs m) k) ≡ true
+each-keeps [] m k a v = v
+each-keeps (x ∷ xs) m k a v =
+  each-keeps xs (try_notar x m) k (rw (notar-root x m) a.1) (notar-keeps x m k a.0 v)

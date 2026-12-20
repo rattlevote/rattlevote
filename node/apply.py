@@ -1,0 +1,165 @@
+"""Puts Rattlevote in a copy of Agave 4.3.2: python3 apply.py <agave folder> <votor core folder>"""
+import shutil, sys
+from pathlib import Path
+agave, core = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
+def edit(name, *pairs):
+    p = agave / name; t = p.read_text()
+    for old, new in pairs:
+        assert t.count(old) == 1, (name, t.count(old), old)
+        t = t.replace(old, new)
+    p.write_text(t)
+shutil.copy(Path(__file__).with_name("rattle.rs"), agave / "votor/src/rattle.rs")
+edit("votor/Cargo.toml", ("wincode = { workspace = true, features = [\"alloc\"] }\n",
+     f"votor-core = {{ path = \"{core}\" }}\nwincode = {{ workspace = true, features = [\"alloc\"] }}\n"))
+edit("votor/src/lib.rs", ("pub mod vote_history;\n", "pub mod rattle;\npub mod vote_history;\n"))
+edit("votor/src/voting_utils.rs",
+  ("    SavedVoteHistoryError(#[from] VoteHistoryError),\n", "    SavedVoteHistoryError(#[from] VoteHistoryError),\n    #[error(\"Rattlevote's journal: {0}\")]\n    Journal(std::io::Error),\n"),
+  ("    pub(crate) vote_history: VoteHistory,\n", "    pub(crate) vote_history: VoteHistory,\n    /// When it is here, it decides, and `vote_history` follows.\n    pub(crate) rattle: Option<votor_core::Guarded>,\n"))
+edit("votor/src/votor.rs", ("            vote_history,\n            vote_account_pubkey", "            vote_history,\n            rattle: None,\n            vote_account_pubkey"))
+edit("core/src/validator.rs", ("    match VoteHistory::restore(config.vote_history_storage.as_ref(), identity) {\n",
+ """    if let Some(vote_history) = agave_votor::rattle::history(identity)
+        .map_err(|err| format!("Rattlevote's journal of {identity}: {err}"))?
+    {
+        return Ok(vote_history);
+    }
+    match VoteHistory::restore(config.vote_history_storage.as_ref(), identity) {
+"""))
+E_ = "votor/src/event_handler.rs"
+edit(E_,
+ ("        event_handler::stats::EventHandlerStats,\n", "        event_handler::stats::EventHandlerStats,\n        rattle,\n"),
+ ("    VotingError(#[from] VoteError),\n", "    VotingError(#[from] VoteError),\n    #[error(\"Rattlevote's journal: {0}\")]\n    Journal(std::io::Error),\n"),
+ ("            Self::send_vote_history_to_consensus_pool(&local_context.my_pubkey, &mut vctx)?;\n\n            while",
+  "            Self::open_journal(&mut vctx, &local_context)?;\n            Self::send_vote_history_to_consensus_pool(&local_context.my_pubkey, &mut vctx)?;\n\n            while"),
+ ("    fn handle_parent_ready_event(\n", """    /// Rattlevote takes over, if it is on.
+    fn open_journal(
+        vctx: &mut VotingContext,
+        local_context: &LocalContext,
+    ) -> Result<(), EventLoopError> {
+        let me = &local_context.my_pubkey;
+        let root = vctx
+            .vote_history
+            .root()
+            .max(vctx.sharable_banks.root().slot());
+        vctx.rattle = None;
+        vctx.rattle = rattle::open(me, local_context.genesis_block, root)
+            .inspect_err(|e| error!("{me}: Rattlevote's journal: {e}"))
+            .map_err(EventLoopError::Journal)?;
+        Ok(())
+    }
+
+    fn handle_parent_ready_event(
+"""),
+ ("        Self::check_pending_blocks(my_pubkey, &mut local_context.pending_blocks, vctx, votes)?;\n        let root_bank",
+  """        if vctx.rattle.is_some() {
+            let parent = rattle::mine(parent_block);
+            rattle::decide(my_pubkey, Event::ParentReady { slot, parent }, vctx, votes)?;
+        } else {
+            Self::check_pending_blocks(my_pubkey, &mut local_context.pending_blocks, vctx, votes)?;
+        }
+        let root_bank"""),
+ ("                if Self::try_notar(\n                    &local_context.my_pubkey,\n                    block,",
+  """                if vctx.rattle.is_some() {
+                    let event = Event::Replayed {
+                        block: rattle::mine(block),
+                        parent: rattle::mine(parent_block),
+                    };
+                    rattle::decide(&local_context.my_pubkey, event, vctx, &mut votes)?;
+                } else if Self::try_notar(
+                    &local_context.my_pubkey,
+                    block,"""),
+ ("                Self::try_final(&local_context.my_pubkey, block, vctx, &mut votes)?;\n",
+  """                if vctx.rattle.is_some() {
+                    let event = Event::Notarized(rattle::mine(block));
+                    rattle::decide(&local_context.my_pubkey, event, vctx, &mut votes)?;
+                } else {
+                    Self::try_final(&local_context.my_pubkey, block, vctx, &mut votes)?;
+                }
+"""),
+ ("                local_context.received_shred.insert(slot);\n",
+  """                local_context.received_shred.insert(slot);
+                if vctx.rattle.is_some() {
+                    let event = Event::FirstShred(slot);
+                    rattle::decide(&local_context.my_pubkey, event, vctx, &mut votes)?;
+                }
+"""),
+ ("""                info!("{}: TimeoutCrashedLeader {slot}", local_context.my_pubkey);
+""", """                info!("{}: TimeoutCrashedLeader {slot}", local_context.my_pubkey);
+                if vctx.rattle.is_some() {
+                    let event = Event::LeaderTimeout(slot);
+                    rattle::decide(&local_context.my_pubkey, event, vctx, &mut votes)?;
+                    return Ok(votes);
+                }
+"""),
+ ("""                if vctx.vote_history.voted(slot) {
+                    return Ok(votes);
+                }
+""", """                if vctx.rattle.is_some() {
+                    let event = Event::Timeout(slot);
+                    rattle::decide(&local_context.my_pubkey, event, vctx, &mut votes)?;
+                    return Ok(votes);
+                }
+                if vctx.vote_history.voted(slot) {
+                    return Ok(votes);
+                }
+"""),
+ ("""                info!("{}: SafeToNotar {block:?}", local_context.my_pubkey);
+""", """                info!("{}: SafeToNotar {block:?}", local_context.my_pubkey);
+                if vctx.rattle.is_some() {
+                    let event = Event::SafeToNotar(rattle::mine(block));
+                    rattle::decide(&local_context.my_pubkey, event, vctx, &mut votes)?;
+                    return Ok(votes);
+                }
+"""),
+ ("""                info!("{}: SafeToSkip {slot}", local_context.my_pubkey);
+""", """                info!("{}: SafeToSkip {slot}", local_context.my_pubkey);
+                if vctx.rattle.is_some() {
+                    let event = Event::SafeToSkip(slot);
+                    rattle::decide(&local_context.my_pubkey, event, vctx, &mut votes)?;
+                    return Ok(votes);
+                }
+"""),
+ ("""                Self::refresh_votes(
+                    &local_context.my_pubkey,
+                    highest_finalized_slot,
+                    vctx,
+                    &mut votes,
+                )?;
+""", """                let me = &local_context.my_pubkey;
+                if vctx.rattle.is_some() {
+                    rattle::again(me, highest_finalized_slot, vctx, &mut votes)?;
+                } else {
+                    Self::refresh_votes(me, highest_finalized_slot, vctx, &mut votes)?;
+                }
+"""),
+ ("""                Self::send_vote_history_to_consensus_pool(&local_context.my_pubkey, vctx)?;
+            }
+        }
+        Ok(votes)
+""", """                Self::open_journal(vctx, local_context)?;
+                Self::send_vote_history_to_consensus_pool(&local_context.my_pubkey, vctx)?;
+            }
+        }
+        Ok(votes)
+"""),
+ ("""            vctx.vote_history =
+                VoteHistory::restore(ctx.vote_history_storage.as_ref(), &local_context.my_pubkey)
+                    .unwrap_or_else(|_| VoteHistory::new(new_pubkey, 0));
+""", """            // With Rattlevote, `open_journal` then refuses to go on if there was no journal.
+            let kept = rattle::history(&new_pubkey).map_err(VoteHistoryError::IoError)?;
+            vctx.vote_history = match kept {
+                Some(kept) => kept,
+                None => VoteHistory::restore(ctx.vote_history_storage.as_ref(), &new_pubkey)
+                    .unwrap_or_else(|_| VoteHistory::new(new_pubkey, 0)),
+            };
+"""),
+ ("use {\n    crate::{\n        commitment::{CommitmentType, update_commitment_cache},\n        common::{blocking_send, nonblocking_send},\n", "use {\n    crate::{\n        commitment::{CommitmentType, update_commitment_cache},\n        common::{blocking_send, nonblocking_send},\n"),
+ ("    thiserror::Error,\n};\n\nmod stats;\n", "    thiserror::Error,\n    votor_core::voter::Event,\n};\n\nmod stats;\n"),
+)
+# The root moves inside `set_root`, for both callers.
+edit("votor/src/root_utils.rs", ("    vctx.vote_history.set_root(new_root_slot);\n",
+ """    vctx.vote_history.set_root(new_root_slot);
+    if let Some(ours) = &mut vctx.rattle {
+        // It only forgets: no vote comes out, and the next record that is saved tells it.
+        ours.handle(votor_core::Event::Rooted(new_root_slot));
+    }
+"""))

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::disk::FileDisk;
 use crate::keeper::{self, Disk, Keeper};
-use crate::voter::{Block, Event, Id, Slot, Vote};
+use crate::voter::{Block, Event, Fact, Id, Slot, Vote};
 
 /// Why there is no history to vote from. The caller has to stay silent.
 #[derive(Debug)]
@@ -66,6 +66,11 @@ impl Guarded {
     /// serves them all. After an error the validator stays silent until it is opened again.
     pub fn commit(&mut self) -> io::Result<Vec<Vote>> {
         self.keeper.commit().ok_or_else(|| why(&mut self.keeper))
+    }
+
+    /// All that it remembers, for a program around it that keeps its own copy.
+    pub fn facts(&self) -> Vec<Fact> {
+        self.keeper.facts()
     }
 
     pub fn journal_size(&self) -> u64 {

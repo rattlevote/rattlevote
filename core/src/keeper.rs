@@ -318,6 +318,11 @@ impl<D: Disk> Keeper<D> {
         self.voter.root()
     }
 
+    /// All that it remembers, for a program around it that keeps its own copy.
+    pub fn facts(&self) -> Vec<Fact> {
+        self.voter.all_facts()
+    }
+
     pub fn is_broken(&self) -> bool {
         self.broken
     }

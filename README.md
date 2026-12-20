@@ -58,6 +58,8 @@ What it does not say: that a good file is always accepted. A refusal means silen
 | Against a transcription of the specification | 100,000 random scenarios, 0 differences |
 | Simulated power cuts | About 770, no contradictory vote |
 
+On a private network of 4 real validators (Agave 4.3.2 with Rattlevote taking every voting decision), the chain went on through `kill -9` on each of them, then on all 4 at once, with no contradictory vote. How, and what it does not show: [`node/README.md`](node/README.md).
+
 Known limits:
 
 - The power cuts are simulated. No machine was unplugged.
@@ -110,6 +112,7 @@ The comparison with Agave is explained in [`compare/README.md`](compare/README.m
 | [`core/`](core) | The voter and its journal, in Rust, with no dependencies |
 | [`core/voter/`](core/voter) | The voter with its contracts, and the proof that it follows the rules |
 | [`core/keeper/`](core/keeper) | The journal with its contracts, and the proof that votes wait for the disk |
+| [`node/`](node) | Rattlevote inside a copy of Agave, on a private network |
 | [`compare/`](compare) | The comparison with Agave: method, results, timings |
 
 ## License and credits

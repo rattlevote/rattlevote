@@ -67,7 +67,7 @@ What is left around it, in [`node/`](node), is tested and not proved: turning Ag
 | Against a transcription of the specification | 100,000 random scenarios, 0 differences |
 | Simulated power cuts | About 770, no contradictory vote |
 
-On a private network of 4 real validators (Agave 4.5.1 with Rattlevote taking every voting decision), the chain went on through `kill -9` on each of them, then on all 4 at once, with no contradictory vote. How, and what it does not show: [`node/README.md`](node/README.md).
+On a private network of 4 real validators (Agave 4.5.1 with Rattlevote taking every voting decision), the chain went on through `kill -9` on each of them, then on all 4 at once, with no contradictory vote. Neither was there one when the identity moved to another machine and back, when the disk was full, when the journal was damaged, old or lost, or when a validator went from Agave to Rattlevote and back. How, and what it does not show: [`node/README.md`](node/README.md).
 
 Known limits:
 

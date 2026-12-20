@@ -14,7 +14,7 @@ edit("votor/Cargo.toml", ("wincode = { workspace = true, features = [\"alloc\"] 
 edit("votor/src/lib.rs", ("pub mod vote_history;\n", "pub mod rattle;\npub mod vote_history;\n"))
 edit("votor/src/voting_utils.rs",
   ("    SavedVoteHistoryError(#[from] VoteHistoryError),\n", "    SavedVoteHistoryError(#[from] VoteHistoryError),\n    #[error(\"Rattlevote's journal: {0}\")]\n    Journal(std::io::Error),\n"),
-  ("    pub(crate) vote_history: VoteHistory,\n", "    pub(crate) vote_history: VoteHistory,\n    /// When it is here, it decides, and `vote_history` follows.\n    pub(crate) rattle: Option<votor_core::Linked>,\n    /// When it is here, it only looks on.\n    pub(crate) watch: Option<crate::rattle::Watch>,\n"),
+  ("    pub(crate) vote_history: VoteHistory,\n", "    pub(crate) vote_history: VoteHistory,\n    /// When it is here, it decides, and `vote_history` follows.\n    pub(crate) rattle: Option<crate::rattle::Decider>,\n    /// When it is here, it only looks on.\n    pub(crate) watch: Option<crate::rattle::Watch>,\n"),
   ("    context.vote_history.add_vote(vote);\n", "    context.vote_history.add_vote(vote);\n    if let Some(watch) = &mut context.watch {\n        watch.theirs.push(vote);\n    }\n"))
 edit("votor/src/votor.rs", ("            vote_history,\n            vote_account_pubkey", "            vote_history,\n            rattle: None,\n            watch: None,\n            vote_account_pubkey"))
 edit("core/src/validator.rs", ("    match VoteHistory::restore(config.vote_history_storage.as_ref(), identity) {\n",
@@ -24,6 +24,23 @@ edit("core/src/validator.rs", ("    match VoteHistory::restore(config.vote_histo
         return Ok(vote_history);
     }
     match VoteHistory::restore(config.vote_history_storage.as_ref(), identity) {
+"""))
+# A change of identity that Rattlevote would refuse is refused before anything changes.
+edit("validator/src/admin_rpc_service.rs",
+ ("            if require_vote_history {\n                let should_require_vote_history = {\n", """            let seen = {
+                let bank = post_init.bank_forks.read().unwrap().working_bank();
+                agave_votor::rattle::on_chain(&bank, &post_init.vote_account, &new_identity)
+            };
+            let storage = meta.vote_history_storage.as_ref();
+            let journal = old_identity != new_identity
+                && agave_votor::rattle::ready(&new_identity, seen, storage)
+                    .map_err(|err| {
+                        jsonrpc_core::error::Error::invalid_params(format!(
+                            "Rattlevote cannot vote as {new_identity}: {err}"
+                        ))
+                    })?;
+            if require_vote_history && !journal {
+                let should_require_vote_history = {
 """))
 E_ = "votor/src/event_handler.rs"
 edit(E_,
@@ -70,8 +87,10 @@ edit(E_,
             .vote_history
             .root()
             .max(vctx.sharable_banks.root().slot());
+        let seen =
+            rattle::on_chain(&vctx.sharable_banks.root(), &vctx.vote_account_pubkey, me);
         vctx.rattle = None;
-        vctx.rattle = rattle::open(me, local_context.genesis_block, root)
+        vctx.rattle = rattle::open(me, local_context.genesis_block, root, seen, vctx.vote_history_storage.as_ref())
             .inspect_err(|e| error!("{me}: Rattlevote's journal: {e}"))
             .map_err(EventLoopError::Journal)?;
         let afresh = vctx.vote_history.votes_cast_since(0).is_empty();
@@ -118,6 +137,10 @@ edit(E_,
                     let event = Event::FirstShred(slot);
                     rattle::decide(&local_context.my_pubkey, event, vctx, &mut votes)?;
                 }
+"""),
+ ("""                info!("{}: SetIdentity", local_context.my_pubkey);
+""", """                info!("{}: SetIdentity", local_context.my_pubkey);
+                let before = vctx.vote_history.node_pubkey;
 """),
  ("""                info!("{}: TimeoutCrashedLeader {slot}", local_context.my_pubkey);
 """, """                info!("{}: TimeoutCrashedLeader {slot}", local_context.my_pubkey);
@@ -172,7 +195,9 @@ edit(E_,
             }
         }
         Ok(votes)
-""", """                Self::open_journal(vctx, local_context)?;
+""", """                if vctx.vote_history.node_pubkey != before {
+                    Self::open_journal(vctx, local_context)?;
+                }
                 Self::send_vote_history_to_consensus_pool(&local_context.my_pubkey, vctx)?;
             }
         }
@@ -192,12 +217,21 @@ edit(E_,
  ("use {\n    crate::{\n        commitment::{CommitmentType, update_commitment_cache},\n        common::{blocking_send, nonblocking_send},\n", "use {\n    crate::{\n        commitment::{CommitmentType, update_commitment_cache},\n        common::{blocking_send, nonblocking_send},\n"),
  ("    thiserror::Error,\n};\n\nmod stats;\n", "    thiserror::Error,\n    votor_core::voter::Event,\n};\n\nmod stats;\n"),
 )
+edit(E_, ("        let bank_forks_r = ctx.bank_forks.read().unwrap();\n        let old_root = bank_forks_r.root().max(vctx", """        if let (Some(ours), Some(block)) = (&mut vctx.rattle, finalized_blocks.last()) {
+            ours.finalized(block.slot);
+        }
+        let bank_forks_r = ctx.bank_forks.read().unwrap();
+        let old_root = bank_forks_r.root().max(vctx"""),
+ ("                    && vctx.vote_history.voted(block.slot)\n", """                    && (vctx.vote_history.voted(block.slot)
+                        || vctx.rattle.as_ref().is_some_and(|ours| ours.silent(block.slot)))
+"""))
 # The root moves inside `set_root`, for both callers.
 edit("votor/src/root_utils.rs", ("    vctx.vote_history.set_root(new_root_slot);\n",
  """    vctx.vote_history.set_root(new_root_slot);
     if let Some(ours) = &mut vctx.rattle {
-        // It only forgets: no vote comes out, and the next record that is saved tells it.
-        ours.tell(votor_core::Event::Rooted(new_root_slot));
+        let bank = vctx.sharable_banks.root();
+        let seen = crate::rattle::on_chain(&bank, &vctx.vote_account_pubkey, my_pubkey);
+        ours.rooted(new_root_slot, seen);
     }
     crate::rattle::show(vctx, votor_core::Event::Rooted(new_root_slot));
 """))

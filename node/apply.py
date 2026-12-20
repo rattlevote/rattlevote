@@ -1,4 +1,4 @@
-"""Puts Rattlevote in a copy of Agave 4.3.2: python3 apply.py <agave folder> <votor core folder>"""
+"""Puts Rattlevote in a copy of Agave 4.5.1: python3 apply.py <agave folder> <votor core folder>"""
 import shutil, sys
 from pathlib import Path
 agave, core = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
@@ -14,7 +14,7 @@ edit("votor/Cargo.toml", ("wincode = { workspace = true, features = [\"alloc\"] 
 edit("votor/src/lib.rs", ("pub mod vote_history;\n", "pub mod rattle;\npub mod vote_history;\n"))
 edit("votor/src/voting_utils.rs",
   ("    SavedVoteHistoryError(#[from] VoteHistoryError),\n", "    SavedVoteHistoryError(#[from] VoteHistoryError),\n    #[error(\"Rattlevote's journal: {0}\")]\n    Journal(std::io::Error),\n"),
-  ("    pub(crate) vote_history: VoteHistory,\n", "    pub(crate) vote_history: VoteHistory,\n    /// When it is here, it decides, and `vote_history` follows.\n    pub(crate) rattle: Option<votor_core::Guarded>,\n    /// When it is here, it only looks on.\n    pub(crate) watch: Option<crate::rattle::Watch>,\n"),
+  ("    pub(crate) vote_history: VoteHistory,\n", "    pub(crate) vote_history: VoteHistory,\n    /// When it is here, it decides, and `vote_history` follows.\n    pub(crate) rattle: Option<votor_core::Linked>,\n    /// When it is here, it only looks on.\n    pub(crate) watch: Option<crate::rattle::Watch>,\n"),
   ("    context.vote_history.add_vote(vote);\n", "    context.vote_history.add_vote(vote);\n    if let Some(watch) = &mut context.watch {\n        watch.theirs.push(vote);\n    }\n"))
 edit("votor/src/votor.rs", ("            vote_history,\n            vote_account_pubkey", "            vote_history,\n            rattle: None,\n            watch: None,\n            vote_account_pubkey"))
 edit("core/src/validator.rs", ("    match VoteHistory::restore(config.vote_history_storage.as_ref(), identity) {\n",
@@ -197,7 +197,7 @@ edit("votor/src/root_utils.rs", ("    vctx.vote_history.set_root(new_root_slot);
  """    vctx.vote_history.set_root(new_root_slot);
     if let Some(ours) = &mut vctx.rattle {
         // It only forgets: no vote comes out, and the next record that is saved tells it.
-        ours.handle(votor_core::Event::Rooted(new_root_slot));
+        ours.tell(votor_core::Event::Rooted(new_root_slot));
     }
     crate::rattle::show(vctx, votor_core::Event::Rooted(new_root_slot));
 """))

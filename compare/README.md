@@ -1,10 +1,24 @@
 # Comparison with the real Agave
 
-Measured on 19 December 2026 with `agave-votor` 4.3.2, on a MacBook (Apple M3 Pro) and on a rented Linux server (8 virtual cores of an AMD EPYC Milan, virtual disk).
+The votes were compared with `agave-votor` 4.3.2 on 19 December 2026, then with 4.5.1 on 20 December. The times were measured with 4.3.2, on a MacBook (Apple M3 Pro) and on a rented Linux server (8 virtual cores of an AMD EPYC Milan, virtual disk).
 
 ## Same votes?
 
 [diff.rs](diff.rs) sends the same events to Agave's real `handle_event` and to our program, then compares the votes one by one.
+
+With 4.5.1, on the Mac, with seeds never used before:
+
+| | Without a moving root | With a moving root |
+|---|---|---|
+| Scenarios | 40,000 | 2,000 |
+| Events | 1,687,138 | 94,799 |
+| Votes | 698,528 | 39,683 |
+| Restarts | 83,522 | 4,319 |
+| Differences | **0** | **0** |
+
+A rule broken on purpose in a copy of our program was caught. From 4.3.2 to 4.5.1 the voting rules did not change, as far as we could read; the test had to follow a few types that did.
+
+With 4.3.2:
 
 | | Without a moving root | With a moving root |
 |---|---|---|

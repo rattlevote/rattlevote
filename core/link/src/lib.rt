@@ -1,0 +1,168 @@
+#![targets("x86_64-linux")]
+#![total]
+
+use keeper::{Disk, Keeper};
+use voter::{Block, Event, Id, Vote};
+
+/// What to do with a validator's journal when the program starts.
+#[derive(Clone, Copy)]
+pub enum Start {
+    /// Nobody asked for Rattlevote.
+    Off,
+    /// Open the journal that is there, and vote from it.
+    Decide,
+    /// Make the first journal of a validator that never voted.
+    DecideFirst,
+    /// Look on, and send nothing.
+    Watch,
+    /// Vote nothing, and say why.
+    Refuse,
+}
+
+/// `decide` and `watch` are what was asked for; `journal`: there is one; `first`: whoever runs the
+/// validator says that it never voted.
+pub fn start(decide: bool, watch: bool, journal: bool, first: bool) -> Start
+    ensures opens { result ≡ types.Decide → (decide ≡ true) × (watch ≡ false) × (journal ≡ true) }
+    ensures makes {
+        result ≡ types.DecideFirst → (decide ≡ true) × (watch ≡ false) × (journal ≡ false) × (first ≡ true)
+    }
+    ensures watches { result ≡ types.Watch → (decide ≡ false) × (watch ≡ true) }
+    ensures off { result ≡ types.Off → (decide ≡ false) × (watch ≡ false) }
+{
+    if decide && watch {
+        return Start::Refuse;
+    }
+    if watch {
+        return Start::Watch;
+    }
+    if !decide {
+        return Start::Off;
+    }
+    if journal {
+        return Start::Decide;
+    }
+    if first { Start::DecideFirst } else { Start::Refuse }
+}
+
+/// What comes of an event. Only the votes of `Send` may be signed.
+#[derive(Drop)]
+pub enum Answer {
+    /// The disk holds these votes.
+    Send(Vec<Vote>),
+    /// What it would have voted, from one that looks on.
+    Say(Vec<Vote>),
+    /// The disk refused something: no vote, now or later.
+    Silent,
+}
+
+/// A voter with its journal, and what it is there for: to decide, or to look on.
+#[derive(Drop)]
+pub struct Link<D> {
+    keeper: Keeper<D>,
+    decides: bool,
+}
+
+impl<D: Disk + Drop> Link<D> {
+    pub fn new(keeper: Keeper<D>, decides: bool) -> Link<D>
+        ensures { (result.keeper ≡ keeper) × (result.decides ≡ decides) }
+    {
+        Link { keeper, decides }
+    }
+
+    /// To look at, not to use: votes come out of `answer` alone.
+    pub fn keeper(&self) -> &Keeper<D>
+        ensures { result.now ≡ self.now.keeper }
+    {
+        &self.keeper
+    }
+
+    /// The voter hears of something, and nothing comes out yet.
+    pub fn tell(&mut self, event: Event)
+        ensures stays { self.new.decides ≡ self.old.decides }
+        ensures hears { specs.Hears D-Disk.text event self.old.keeper self.new.keeper }
+    {
+        self.keeper.handle(event);
+    }
+
+    /// The voter hears of something, and what it decided is on the disk before it is given.
+    pub fn answer(&mut self, event: Event) -> Answer
+        ensures stays { self.new.decides ≡ self.old.decides }
+        ensures sends {
+            (votes : _) → result ≡ types.Send votes
+              → (self.old.decides ≡ true) × specs.Saved D-Disk.text event self.old.keeper self.new.keeper votes
+        }
+        ensures says {
+            (votes : _) → result ≡ types.Say votes
+              → (self.old.decides ≡ false) × specs.Saved D-Disk.text event self.old.keeper self.new.keeper votes
+        }
+        ensures silent { result ≡ types.Silent → self.new.keeper.broken ≡ true }
+    {
+        self.keeper.handle(event);
+        let Some(votes) = self.keeper.commit() else { return Answer::Silent };
+        if self.decides {
+            return Answer::Send(votes);
+        }
+        Answer::Say(votes)
+    }
+}
+
+/// All that may be signed for these events, from the genesis block on.
+pub fn signed<D: Disk + Drop>(disk: D, owner: Id, genesis: Block, decides: bool, events: Vec<Event>) -> Vec<Vote>
+    ensures never { specs.Never (specs.votes result) }
+    ensures watching { decides ≡ false → result ≡ [] }
+{
+    let keeper = Keeper::create(disk, owner, genesis);
+    let mut votes = Vec::new();
+    if keeper.is_broken() {
+        return votes;
+    }
+    let mut link = Link::new(keeper, decides);
+    for event in events {
+        match link.answer(event) {
+            Answer::Send(mut sent) => votes.append(&mut sent),
+            Answer::Say(_) => (),
+            Answer::Silent => return votes,
+        }
+    }
+    votes
+}
+
+fn same_bytes(a: &Id, b: &Id) -> bool
+    ensures { result ≡ true → a.now ≡ b.now }
+{
+    a == b
+}
+
+fn same_block(a: &Block, b: &Block) -> bool
+    ensures { result ≡ true → a.now ≡ b.now }
+{
+    a.slot == b.slot && same_bytes(&a.id, &b.id)
+}
+
+fn same_vote(a: &Vote, b: &Vote) -> bool
+    ensures { result ≡ true → a.now ≡ b.now }
+{
+    match (a, b) {
+        (Vote::Notarize(x), Vote::Notarize(y)) => same_block(x, y),
+        (Vote::NotarFallback(x), Vote::NotarFallback(y)) => same_block(x, y),
+        (Vote::Skip(x), Vote::Skip(y)) => *x == *y,
+        (Vote::Finalize(x), Vote::Finalize(y)) => *x == *y,
+        (Vote::SkipFallback(x), Vote::SkipFallback(y)) => *x == *y,
+        _ => false,
+    }
+}
+
+/// The same votes in the same order. When it says yes, they are.
+pub fn same_votes(ours: &[Vote], theirs: &[Vote]) -> bool
+    ensures { result ≡ true → ours.now ≡ theirs.now }
+{
+    let mut rest = theirs;
+    for x in ours {
+        let Some((y, after)) = rest.split_first() else { return false };
+        if !same_vote(x, y) {
+            return false;
+        }
+        rest = after;
+    }
+    rest.len() == 0
+}

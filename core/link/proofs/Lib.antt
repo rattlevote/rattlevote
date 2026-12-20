@@ -1,0 +1,123 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use Bool, List, [], false, inl, inr, true, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Auto use with_lists
+from Rattle.keeper.types use Keeper
+from Rattle.link.specs use Commits, Is, Never, Saved, Sound, Stands, act, event, heard, votes
+from Rattle.link.types use Answer, Say, Send
+from Rattle.std.contracts use collections-vec_deque-VecDeque-read-Hidden
+from Rattle.voter.types use Block, Event, Vote
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from votor_proofs.Keeper use sound-act, sound-first, sound-never
+from votor_proofs.Node use Act, Duty, Node, commit, commit_anew, first
+use Rattle.link.crate.needs as needs
+use Rattle.link.specs as specs
+use votor.Spec as S
+
+pub ruleset default_tactic = (with_lists, append-nil, append_assoc)
+
+same-send : {x y : List Vote} → Send x ≡ Send y → x ≡ y
+same-send e = grind_qf only (e)
+
+same-say : {x y : List Vote} → Say x ≡ Say y → x ≡ y
+same-say e = grind_qf only (e)
+
+votes-two : (xs ys : List Vote) → votes (xs ++ ys) ≡ votes xs ++ votes ys
+votes-two [] ys = refl
+votes-two (x ∷ xs) ys = ap (λ l. specs.vote x ∷ l) (votes-two xs ys)
+
+-- An event and its commit, from a state that some votes led to.
+advance : {D : Type 0} (text : D → List ℕ) (o : List ℕ) (k l : Keeper D) (said : List S.Vote) (e : Event) (vs : List Vote)
+    → Saved text e k l vs → Stands text o k said → Stands text o l (said ++ votes vs)
+advance text o k l said e vs h f =
+  let m : Node = (act f.0 (heard (event e))).0 in
+  let s : Sound said m = subst (λ z. Sound z m) (append-nil said) (sound-act said f.0 (heard (event e)) f.2 tt) in
+  let c : _ = h o f.0 f.1 in
+  ( (act m c.0).0, c.2
+  , subst (λ z. Sound (said ++ z) (act m c.0).0) (sym c.3) (sound-act said m c.0 s (no-duty c.0 c.1)) )
+  where
+    no-duty : (a : Act) → (a ≡ commit) ⊎ (a ≡ commit_anew) → Duty said a
+    no-duty a (inl x) = subst (Duty said) (sym x) tt
+    no-duty a (inr x) = subst (Duty said) (sym x) tt
+
+-- What may be signed never goes against itself, whether the voter decides or looks on.
+settled : {D : Type 0} (text : D → List ℕ) (o : List ℕ) (k : Keeper D) (said : List S.Vote) (g : Block) (d : Bool) (vs : List Vote)
+    → Stands text o k said → (d ≡ true → votes vs ≡ said) → (d ≡ false → vs ≡ []) → Never (votes vs)
+settled text o k said g true vs f a b = subst Never (sym (a refl)) (sound-never said f.0 f.2)
+settled text o k said g false vs f a b =
+  subst (λ l. Never (votes l)) (sym (b refl)) (sound-never [] (first (specs.block g)) (sound-first (specs.block g)))
+
+pub impl-Link-D-answer-returns-then-decides-clause-sends {𝓁} : ⦃the-collections-vec_deque-VecDeque-read : collections-vec_deque-VecDeque-read-Hidden {𝓁}⦄
+    → needs.impl-Link-D-answer-returns-then-decides-clause-sends-goal {𝓁}
+impl-Link-D-answer-returns-then-decides-clause-sends generics known = λ vs e.
+  ( known.if-decides.is
+  , subst (λ x. Saved generics.D-Disk.text known.args.event known.args.self.old.keeper x.keeper vs) (sym known.end-self)
+      (λ o n i. subst (λ l. Commits generics.D-Disk.text o (act n (heard (event known.args.event))).0 known.borrow-commit.new (votes l))
+        (same-send e)
+        (known.commit-votes.ensures.sends known.in-Some.field-0 known.in-Some.is o _ (known.handle.ensures.value o n i))) )
+
+pub impl-Link-D-answer-returns-clause-says {𝓁} : ⦃the-collections-vec_deque-VecDeque-read : collections-vec_deque-VecDeque-read-Hidden {𝓁}⦄
+    → needs.impl-Link-D-answer-returns-clause-says-goal {𝓁}
+impl-Link-D-answer-returns-clause-says generics known = λ vs e.
+  ( known.if-decides.is
+  , subst (λ x. Saved generics.D-Disk.text known.args.event known.args.self.old.keeper x.keeper vs) (sym known.end-self)
+      (λ o n i. subst (λ l. Commits generics.D-Disk.text o (act n (heard (event known.args.event))).0 known.borrow-commit.new (votes l))
+        (same-say e)
+        (known.commit-votes.ensures.sends known.in-Some.field-0 known.in-Some.is o _ (known.handle.ensures.value o n i))) )
+
+pub signed-loop-event-init {𝓁} : ⦃the-collections-vec_deque-VecDeque-read : collections-vec_deque-VecDeque-read-Hidden {𝓁}⦄
+    → needs.signed-loop-event-init-goal {𝓁}
+signed-loop-event-init generics known =
+  elim known.create-keeper.ensures.value [
+    inl i ↦
+      ( []
+      , ( first (specs.block known.args.genesis)
+        , subst (λ k. Is generics.D-Disk.text known.args.owner k (first (specs.block known.args.genesis)))
+            (sym known.new-link.ensures.value.0) i
+        , sound-first (specs.block known.args.genesis) )
+      , known.new-link.ensures.value.1
+      , λ d. ap votes known.new-votes.ensures.value
+      , λ d. known.new-votes.ensures.value )
+  | inr b ↦ absurd (grind (b, known.is_broken.ensures.value, known.if-is_broken.is)) ]
+
+pub signed-returns-in-Silent-clause-never {𝓁} : ⦃the-collections-vec_deque-VecDeque-read : collections-vec_deque-VecDeque-read-Hidden {𝓁}⦄
+    → needs.signed-returns-in-Silent-clause-never-goal {𝓁}
+signed-returns-in-Silent-clause-never generics known =
+  let v : _ = known.loop-event.invariant in
+  settled generics.D-Disk.text known.args.owner known.loop-event.link.keeper v.0 known.args.genesis known.args.decides
+    known.loop-event.votes v.1 v.3 v.4
+
+pub signed-returns-clause-never {𝓁} : ⦃the-collections-vec_deque-VecDeque-read : collections-vec_deque-VecDeque-read-Hidden {𝓁}⦄
+    → needs.signed-returns-clause-never-goal {𝓁}
+signed-returns-clause-never generics known =
+  let v : _ = known.loop-event.invariant in
+  settled generics.D-Disk.text known.args.owner known.loop-event.link.keeper v.0 known.args.genesis known.args.decides
+    known.loop-event.votes v.1 v.3 v.4
+
+pub signed-loop-event-preserved {𝓁} : ⦃the-collections-vec_deque-VecDeque-read : collections-vec_deque-VecDeque-read-Hidden {𝓁}⦄
+    → needs.signed-loop-event-preserved-goal {𝓁}
+signed-loop-event-preserved generics known =
+  let v : _ = known.loop-event.invariant in
+  let same : known.borrow-answer.new.decides ≡ known.args.decides = known.answer.ensures.stays ∙ v.2 in
+  elim known.match-answer.branch [
+    inl way ↦
+      let h : _ = known.answer.ensures.sends way.in-Send.field-0 way.in-Send.is in
+      let yes : known.args.decides ≡ true = sym v.2 ∙ h.0 in
+      ( v.0 ++ votes way.in-Send.field-0
+      , advance generics.D-Disk.text known.args.owner _ _ v.0 known.in-Some.field-0 way.in-Send.field-0 h.1 v.1
+      , same
+      , λ d. ap votes (way.votes-is ∙ way.append.ensures.elements)
+          ∙ votes-two known.loop-event.votes way.in-Send.field-0
+          ∙ ap (λ l. l ++ votes way.in-Send.field-0) (v.3 d)
+      , λ d. absurd (grind (d, yes)) )
+  | inr way ↦
+      let h : _ = known.answer.ensures.says way.in-Say.field-0 way.in-Say.is in
+      let no : known.args.decides ≡ false = sym v.2 ∙ h.0 in
+      ( v.0 ++ votes way.in-Say.field-0
+      , advance generics.D-Disk.text known.args.owner _ _ v.0 known.in-Some.field-0 way.in-Say.field-0 h.1 v.1
+      , same
+      , λ d. absurd (grind (d, no))
+      , λ d. way.votes-is ∙ v.4 d ) ]

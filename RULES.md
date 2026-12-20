@@ -133,12 +133,13 @@ What the specification assumes or leaves out:
 | Program compiled by Rattle, with its proofs of memory safety | **Done**, with no change to the program. A copy with one read out of bounds was refused. This does not prove that the program follows the rules |
 | The voter against these rules, for any genesis block and any events it listens to | **Proved**: `replay` in [core/voter/src/lib.rt](core/voter/src/lib.rt), through [proofs/Theorem.antt](proofs/Theorem.antt). Ten faults planted in the program were all refused |
 | The journal, down to the bytes, through stops and lost files | **Proved**: `commit`, `open` and `history` in [core/keeper/src/lib.rt](core/keeper/src/lib.rt), through [proofs/Keeper.antt](proofs/Keeper.antt) |
+| Which votes may be signed, and by whom | **Proved**: `answer`, `signed`, `start` and `same_votes` in [core/link/src/lib.rt](core/link/src/lib.rt). Twelve faults planted in it were all refused |
 | Program made by Rattle against the one made by Rust | No difference on 20,000 histories, no contradiction in 100 runs with 499 power cuts |
 | Proof of the three theorems, and of the same with a restart | **Done**, accepted by AnTT on a Mac, with the two theorems on power cuts: 106 declarations, 0 refused, no hole, no axiom reported |
 | Does each rule that is removed really matter? | Five rules removed one at a time, in copies: the proof is refused each time, and a scenario computed by AnTT does send contradictory votes. The rules: saving to disk, two tests on the root, no `skip_fallback` after `finalize`, no `finalize` after `skip_fallback` |
 | Examples in [specs/Examples.antt](specs/Examples.antt) | Computed and accepted by AnTT |
 | Python draft: the rules and Agave's code copied by hand, then compared | 33,077 random sequences of events, 0 differences, 0 contradictory votes. The 8 examples give the expected votes |
-| **Real Agave 4.3.2 against the program in `core/`** | 12,800 random scenarios with the proved program, 0 differences; 151,200 with the versions before it. Details and caveats: [compare/README.md](compare/README.md) |
+| **Real Agave 4.5.1 against the program in `core/`** | 42,000 random scenarios, 0 differences. Before, against 4.3.2: 164,000, 0 differences. Details and caveats: [compare/README.md](compare/README.md) |
 | The program against a line-by-line transcription of `specs/Spec.antt` | 100,000 scenarios, 6 million events, 0 differences |
 | Simulated power cuts, at any byte of the file | About 770 cuts, 86 of them in the middle of a write: no contradictory vote |
 | Damaged file | One damaged byte in an old record: it refuses to vote. In the very last record: **it cannot tell it from a power cut** |

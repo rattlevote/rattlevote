@@ -1,5 +1,5 @@
-//! The voter and its journal, on a real file: `keeper::Keeper`, which is proved, on `disk::FileDisk`,
-//! which is tested.
+//! The voter and its journal, on a real file: `keeper::Keeper` and `link::Link`, which are proved, on
+//! `disk::FileDisk`, which is tested.
 
 use std::fs;
 use std::io;
@@ -7,6 +7,7 @@ use std::path::Path;
 
 use crate::disk::FileDisk;
 use crate::keeper::{self, Disk, Keeper};
+use crate::link::{Answer, Link};
 use crate::voter::{Block, Event, Fact, Id, Slot, Vote};
 
 /// Why there is no history to vote from. The caller has to stay silent.
@@ -75,6 +76,42 @@ impl Guarded {
 
     pub fn journal_size(&self) -> u64 {
         self.keeper.disk.size()
+    }
+}
+
+/// `Guarded`, for a program that signs and sends: it decides or it looks on, for good, and only votes
+/// of `Answer::Send` may be signed.
+pub struct Linked {
+    link: Link<FileDisk>,
+}
+
+impl Linked {
+    pub fn new(journal: Guarded, decides: bool) -> Linked {
+        Linked { link: Link::new(journal.keeper, decides) }
+    }
+
+    pub fn root(&self) -> Slot {
+        self.link.keeper().root()
+    }
+
+    pub fn journal_size(&self) -> u64 {
+        self.link.keeper().disk.size()
+    }
+
+    /// Takes an event in. Votes that it may bring wait for the next `answer`.
+    pub fn tell(&mut self, event: Event) {
+        self.link.tell(event);
+    }
+
+    /// `Answer::Silent` comes out as the error of the disk. It stays silent until it is opened again.
+    pub fn answer(&mut self, event: Event) -> io::Result<Answer> {
+        match self.link.answer(event) {
+            Answer::Silent => Err(match &self.link.keeper().disk.error {
+                Some(e) => io::Error::new(e.kind(), e.to_string()),
+                None => io::Error::other("the journal refused a write before"),
+            }),
+            answer => Ok(answer),
+        }
     }
 }
 

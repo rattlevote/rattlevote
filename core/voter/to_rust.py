@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Writes src/voter.rs and src/keeper.rs, for cargo, from the proved voter/src/lib.rt and
-keeper/src/lib.rt. With --check, only compares them.
+"""Writes src/voter.rs, src/keeper.rs and src/link.rs, for cargo, from the proved voter/src/lib.rt,
+keeper/src/lib.rt and link/src/lib.rt. With --check, only compares them.
 
 The code is the same, line for line. Only what cargo can't read goes: contracts, ghost fields, and
 attributes of Rattle. Derives that tests use are added."""
@@ -26,10 +26,16 @@ KEEPER = """//! The journal, byte by byte, and the voter that waits for it: vote
 //! Made by voter/to_rust.py from keeper/src/lib.rt, where this code is proved. Change it there.
 
 """
+LINK = """//! What the program around the voter may do with its answers: what to do at the start, which votes may
+//! be signed, and whether two answers are the same.
+//!
+//! Made by voter/to_rust.py from link/src/lib.rt, where this code is proved. Change it there.
+
+"""
 
 
 def rust(text, header):
-    text = text.replace("use voter::", "use crate::voter::").replace(": Disk + Drop>", ": Disk>")
+    text = text.replace("use voter::", "use crate::voter::").replace("use keeper::", "use crate::keeper::").replace(": Disk + Drop>", ": Disk>")
     out, depth = [], 0
     for line in text.split("\n"):
         if depth == 0 and re.match(r"\s*(requires|ensures|ghost) ?\b.*\{", line):
@@ -51,7 +57,7 @@ def rust(text, header):
     return header + "\n".join(out).strip() + "\n"
 
 
-for name, header in [("voter", VOTER), ("keeper", KEEPER)]:
+for name, header in [("voter", VOTER), ("keeper", KEEPER), ("link", LINK)]:
     made = rust((here.parent / name / "src/lib.rt").read_text(), header)
     made = re.sub(r"(fn [^\n]*[^{;\n])\n\s*\{\n", r"\1 {\n", made)
     target = here.parent / f"src/{name}.rs"

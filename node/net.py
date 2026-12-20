@@ -43,7 +43,7 @@ def setup():
                           ("Stake11111111111111111111111111111111111111", "stake-5.1.0")):
         so = agave / f"program-binaries/src/programs/core_bpf_{name}.so"
         args += ["--upgradeable-program", address, up, so, "none"]
-    sh(bin / "solana-genesis", *args, "--alpenglow", "--ledger", node(0) / "ledger",
+    sh(bin / "solana-genesis", *args, "--ledger", node(0) / "ledger",
        "--faucet-pubkey", dir / "faucet.json", "--faucet-lamports", 500000000000000000,
        "--bootstrap-validator-stake-lamports", 10_000_000_000_000,
        "--hashes-per-tick", "sleep", "--cluster-type", "development",

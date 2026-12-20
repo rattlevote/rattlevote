@@ -1,4 +1,4 @@
-//! Runs Votor's core beside the event handler of agave-votor 4.3.2, event by event, and compares
+//! Runs Votor's core beside the event handler of agave-votor 4.5.1, event by event, and compares
 //! the votes. It is a child of the crate's own `event_handler::tests`, whose test context it uses.
 //! See compare/README.md.
 
@@ -21,7 +21,7 @@ impl Rng {
 }
 
 fn mine(b: Block) -> my::Block {
-    my::Block { slot: b.slot, id: b.block_id.to_bytes() }
+    my::Block { slot: b.slot, id: *b.block_id.as_bytes() }
 }
 
 fn vote(v: &Vote) -> my::Vote {
@@ -54,7 +54,7 @@ fn banks(ctx: &EventHandlerTestContext, in_forks: bool) -> Banks {
             let from = if n == 1 { (slot % 2) as usize } else { 0 };
             let parent = all[(slot - back) as usize][from].clone();
             let bank = Bank::new_from_parent(parent, SlotLeader::new_unique(), slot);
-            bank.set_block_id(Some(Hash::new_unique()));
+            bank.set_block_id(Some(BlockId::new_unique()));
             bank.freeze();
             if in_forks && n == 0 {
                 ctx.bank_forks.write().unwrap().insert(bank);
@@ -295,10 +295,10 @@ fn cost_of_saving_a_vote() {
             sync: true,
         };
         let mut ours = Keeper::create(disk, [1; 32], mine(Block::default()));
-        let block = |slot| Block { slot, block_id: Hash::new_unique() };
+        let block = |slot| Block { slot, block_id: BlockId::new_unique() };
         let mut fill = |b: Block, agave: &mut VoteHistory, ours: &mut Keeper<MaySync>| {
             if b.slot == 1 || b.slot % 4 == 0 {
-                let p = Block { slot: b.slot - 1, block_id: Hash::default() };
+                let p = Block { slot: b.slot - 1, block_id: BlockId::default() };
                 agave.add_parent_ready(b.slot, p);
                 ours.handle(my::Event::ParentReady { slot: b.slot, parent: mine(p) });
             }
@@ -354,8 +354,8 @@ fn cost_of_saving_a_vote() {
 #[ignore]
 fn cost_of_deciding() {
     const N: u64 = 200_000;
-    let ids: Vec<Hash> = (0..=N).map(|i| solana_sha256_hasher_free(i)).collect();
-    let at = |slot: u64| Block { slot, block_id: if slot == 0 { Hash::default() } else { ids[slot as usize] } };
+    let ids: Vec<BlockId> = (0..=N).map(|i| solana_sha256_hasher_free(i).into()).collect();
+    let at = |slot: u64| Block { slot, block_id: if slot == 0 { BlockId::default() } else { ids[slot as usize] } };
     let (mut t1, mut t2) = (vec![], vec![]);
     for _ in 0..7 {
         let now = Instant::now();

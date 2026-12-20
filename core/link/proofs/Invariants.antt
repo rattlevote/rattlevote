@@ -1,0 +1,22 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use List, [], false, true, ◌≡◌
+from Rattle.link.crate.given use same_votes-given, signed-given
+from Rattle.link.specs use Stands, votes
+use votor.Spec as S
+
+-- `said` is all that the voter decided. One that decides gave just that, one that looks on gave nothing.
+abbrev pub signed {𝓁} : (generics : _) → signed-given {𝓁, _} generics
+signed generics = record {
+  loop-event = λ now.
+    (said : List S.Vote) × Stands generics.D-Disk.text now.args.owner now.link.keeper said
+    × (now.link.decides ≡ now.args.decides)
+    × (now.args.decides ≡ true → votes now.votes ≡ said)
+    × (now.args.decides ≡ false → now.votes ≡ []) }
+
+-- If what is left is the same, then all of it was.
+abbrev pub same_votes {𝓁} : same_votes-given {𝓁, _}
+same_votes = record {
+  loop-x = λ now. now.x-iterator ≡ now.rest.now → now.args.ours.now ≡ now.args.theirs.now }

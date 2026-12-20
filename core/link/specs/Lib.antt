@@ -1,0 +1,25 @@
+-- What the program around the voter may do with its answers.
+
+from Prim.Native.Nat use ℕ
+from Rattle.keeper.types use Keeper
+from Rattle.voter.types use Event, Vote
+from std.List use List
+from votor_proofs.Node use Node
+use votor.Spec as S
+pub from Rattle.keeper.specs use Commits, Is, Never, Sound, act, block, event, heard, votes
+pub from Rattle.voter.specs use vote
+
+-- The voter took this event in as the specification does.
+abbrev pub Hears : {D : Type 0} → (D → List ℕ) → Event → Keeper D → Keeper D → Type 0
+Hears text e k l =
+  (owner : List ℕ) → (n : Node) → Is text owner k n → Is text owner l (act n (heard (event e))).0
+
+-- These are the votes of the specification after this event, and the disk holds them.
+abbrev pub Saved : {D : Type 0} → (D → List ℕ) → Event → Keeper D → Keeper D → List Vote → Type 0
+Saved text e k l vs =
+  (owner : List ℕ) → (n : Node) → Is text owner k n
+    → Commits text owner (act n (heard (event e))).0 l (votes vs)
+
+-- The voter is in a state of the model that these votes led to.
+abbrev pub Stands : {D : Type 0} → (D → List ℕ) → List ℕ → Keeper D → List S.Vote → Type 0
+Stands text o k said = (n : Node) × Is text o k n × Sound said n

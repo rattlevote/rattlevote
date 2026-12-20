@@ -30,7 +30,7 @@ The statements are in [`specs/Guard.antt`](specs/Guard.antt) and [`specs/Crash.a
 What that statement leaves out:
 
 - Events about slots that are settled, or 100,000 slots or more past the root, are ignored. The comparison is with the specification given the other events. To ignore an event is always safe.
-- [`core/src/voter.rs`](core/src/voter.rs) and [`core/src/keeper.rs`](core/src/keeper.rs), which cargo compiles, are made from the proved files by [`core/voter/to_rust.py`](core/voter/to_rust.py), which removes the contracts. That script and `rustc` are not part of the proof.
+- [`core/src/voter.rs`](core/src/voter.rs), [`core/src/keeper.rs`](core/src/keeper.rs) and [`core/src/link.rs`](core/src/link.rs), which cargo compiles, are made from the proved files by [`core/voter/to_rust.py`](core/voter/to_rust.py), which removes the contracts. That script and `rustc` are not part of the proof.
 
 **The journal keeps the promises.** The program that writes the file, waits for the disk, and reads the file back is in [`core/keeper/src/lib.rt`](core/keeper/src/lib.rt). What is proved of it:
 
@@ -47,18 +47,27 @@ What it takes for granted, and no program can prove:
 
 What it does not say: that a good file is always accepted. A refusal means silence, which is safe. The tests cover it.
 
+**Only saved votes may be signed, and only by a program that decides.** Between the journal and a validator there is one more piece, [`core/link/src/lib.rt`](core/link/src/lib.rt). What is proved of it:
+
+- The votes that it gives to be signed are those of the specification for this event, and the disk holds them (`answer`).
+- A program that only looks on gives nothing to sign, whatever it hears (`signed`).
+- It never votes without a journal, unless a human said that this validator never voted; it never makes a first journal where there is one; and it refuses to decide and look on at once (`start`).
+- When it says that two lists of votes are the same, they are (`same_votes`).
+
+What is left around it, in [`node/`](node), is tested and not proved: turning Agave's events and votes into ours and back, and being called at the right places in Agave.
+
 ## What is tested, not proved
 
 **The few lines that call the operating system** ([`core/src/disk.rs`](core/src/disk.rs) and [`core/src/guarded.rs`](core/src/guarded.rs)): that they do what `trait Disk` asks for. Rattle compiles the whole of [`core/`](core) and proves that it is memory safe: no undefined behavior, for any input. All of this relies on the parts that [Rattle asks you to trust](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md), and on a prebuilt compiler whose hash several people reproduced, but which we have not built ourselves yet.
 
 | Test | Result |
 |---|---|
-| Against the real `agave-votor` 4.3.2 | 12,800 random scenarios with the proved program, 0 differences (and 151,200 with the versions before it) |
-| Faults planted on purpose | 16 in the proved program, 8 of them in the journal's side, all refused by the proof |
+| Against the real `agave-votor` 4.5.1 | 42,000 random scenarios, 738,211 votes, 0 differences (and 164,000 scenarios against 4.3.2) |
+| Faults planted on purpose | 28 in the proved program, all refused by the proof: 8 in the voter, 8 in the journal, 12 in the link |
 | Against a transcription of the specification | 100,000 random scenarios, 0 differences |
 | Simulated power cuts | About 770, no contradictory vote |
 
-On a private network of 4 real validators (Agave 4.3.2 with Rattlevote taking every voting decision), the chain went on through `kill -9` on each of them, then on all 4 at once, with no contradictory vote. How, and what it does not show: [`node/README.md`](node/README.md).
+On a private network of 4 real validators (Agave 4.5.1 with Rattlevote taking every voting decision), the chain went on through `kill -9` on each of them, then on all 4 at once, with no contradictory vote. How, and what it does not show: [`node/README.md`](node/README.md).
 
 Known limits:
 
@@ -94,10 +103,10 @@ The program, with Rattle, on x86-64 Linux with `rattle` beside this repository a
 cd core && bazel run //tests/common:check -- 20000 100
 ```
 
-The proofs of the voter and of its journal, on the same machine:
+The proofs of the voter, of its journal and of the link, on the same machine:
 
 ```bash
-cd core && bazel build //voter:voter //keeper:keeper && python3 voter/to_rust.py --check
+cd core && bazel build //voter:voter //keeper:keeper //link:link && python3 voter/to_rust.py --check
 ```
 
 The comparison with Agave is explained in [`compare/README.md`](compare/README.md).
@@ -112,11 +121,12 @@ The comparison with Agave is explained in [`compare/README.md`](compare/README.m
 | [`core/`](core) | The voter and its journal, in Rust, with no dependencies |
 | [`core/voter/`](core/voter) | The voter with its contracts, and the proof that it follows the rules |
 | [`core/keeper/`](core/keeper) | The journal with its contracts, and the proof that votes wait for the disk |
+| [`core/link/`](core/link) | What may be done with the votes, with its contracts and proofs |
 | [`node/`](node) | Rattlevote inside a copy of Agave, on a private network |
 | [`compare/`](compare) | The comparison with Agave: method, results, timings |
 
 ## License and credits
 
-Apache 2.0, see [`LICENSE`](LICENSE). The rules are derived from [`agave-votor`](https://crates.io/crates/agave-votor) 4.3.2 (Apache 2.0) and the Alpenglow white paper v1.1.
+Apache 2.0, see [`LICENSE`](LICENSE). The rules are derived from [`agave-votor`](https://crates.io/crates/agave-votor) 4.3.2 (Apache 2.0), whose voting rules are the same in 4.5.1, and the Alpenglow white paper v1.1.
 
 Rattlevote is an independent project. It is not affiliated with or endorsed by Anthropic, Anza or the Solana Foundation.

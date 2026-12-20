@@ -31,17 +31,17 @@ use {
         time::{Duration, Instant},
     },
     votor_core::{
-        Guarded, Lost,
+        Answer, Guarded, Linked, Lost, Start,
         voter::{Event, Fact},
     },
 };
 
 pub fn mine(b: Block) -> votor_core::Block {
-    votor_core::Block { slot: b.slot, id: b.block_id.to_bytes() }
+    votor_core::Block { slot: b.slot, id: *b.block_id.as_bytes() }
 }
 
 fn block(b: votor_core::Block) -> Block {
-    Block { slot: b.slot, block_id: Hash::new_from_array(b.id) }
+    Block { slot: b.slot, block_id: Hash::new_from_array(b.id).into() }
 }
 
 fn vote(v: votor_core::Vote) -> Vote {
@@ -52,6 +52,28 @@ fn vote(v: votor_core::Vote) -> Vote {
         votor_core::Vote::NotarFallback(b) => Vote::new_notarization_fallback_vote(block(b)),
         votor_core::Vote::SkipFallback(slot) => Vote::new_skip_fallback_vote(slot),
     }
+}
+
+/// Agave's vote as one of ours. None for a genesis vote, which we don't cast.
+fn ours(v: &Vote) -> Option<votor_core::Vote> {
+    Some(match v {
+        Vote::Notarize(v) => votor_core::Vote::Notarize(mine(v.block)),
+        Vote::Finalize(v) => votor_core::Vote::Finalize(v.slot),
+        Vote::Skip(v) => votor_core::Vote::Skip(v.slot),
+        Vote::NotarizeFallback(v) => votor_core::Vote::NotarFallback(mine(v.block)),
+        Vote::SkipFallback(v) => votor_core::Vote::SkipFallback(v.slot),
+        Vote::Genesis(_) => return None,
+    })
+}
+
+/// What was asked for, as `votor_core::start` judges it. `journal` is the file that would be used.
+fn start(journal: bool) -> Start {
+    votor_core::start(
+        std::env::var_os("RATTLEVOTE").is_some(),
+        std::env::var_os("RATTLEVOTE_WATCH").is_some(),
+        journal,
+        std::env::var("RATTLEVOTE_FIRST_START").as_deref() == Ok("1"),
+    )
 }
 
 fn path(me: &Pubkey) -> Option<PathBuf> {
@@ -94,20 +116,25 @@ pub fn history(me: &Pubkey) -> io::Result<Option<VoteHistory>> {
 }
 
 /// The journal of `me`, to vote from. None when Rattlevote is off.
-pub(crate) fn open(me: &Pubkey, genesis: Block, root: Slot) -> io::Result<Option<Guarded>> {
+pub(crate) fn open(me: &Pubkey, genesis: Block, root: Slot) -> io::Result<Option<Linked>> {
     let Some(path) = path(me) else { return Ok(None) };
-    let mut ours = if path.try_exists()? {
-        Guarded::open(&path, me.to_bytes()).map_err(why)?
-    } else if std::env::var("RATTLEVOTE_FIRST_START").as_deref() == Ok("1") {
-        Guarded::create(&path, me.to_bytes(), mine(genesis))?
-    } else {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("no journal at {}: not voting", path.display()),
-        ));
+    let journal = match start(path.try_exists()?) {
+        Start::Off | Start::Watch => return Ok(None),
+        Start::Decide => Guarded::open(&path, me.to_bytes()).map_err(why)?,
+        Start::DecideFirst => Guarded::create(&path, me.to_bytes(), mine(genesis))?,
+        Start::Refuse if std::env::var_os("RATTLEVOTE_WATCH").is_some() => {
+            return Err(io::Error::other("RATTLEVOTE and RATTLEVOTE_WATCH: choose one"));
+        }
+        Start::Refuse => {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no journal at {}: not voting", path.display()),
+            ));
+        }
     };
+    let mut ours = Linked::new(journal, true);
     if root > ours.root() {
-        ours.handle(Event::Rooted(root));
+        ours.tell(Event::Rooted(root));
     }
     info!("{me}: Rattlevote decides, journal {} root {}", path.display(), ours.root());
     Ok(Some(ours))
@@ -115,9 +142,13 @@ pub(crate) fn open(me: &Pubkey, genesis: Block, root: Slot) -> io::Result<Option
 
 fn ask(vctx: &mut VotingContext, event: Event) -> Result<Vec<Vote>, VoteError> {
     let ours = vctx.rattle.as_mut().expect("Rattlevote is on");
-    ours.handle(event);
-    let votes = ours.commit().map_err(VoteError::Journal)?;
-    Ok(votes.into_iter().map(vote).collect())
+    match ours.answer(event).map_err(VoteError::Journal)? {
+        Answer::Send(votes) => Ok(votes.into_iter().map(vote).collect()),
+        // Proved not to happen here: this one decides, and `Silent` came out as an error.
+        Answer::Say(_) | Answer::Silent => {
+            Err(VoteError::Journal(io::Error::other("no vote that may be signed")))
+        }
+    }
 }
 
 /// Rattlevote's answer to an event, as signed messages. Its votes are on the disk by then.
@@ -163,9 +194,9 @@ pub(crate) fn again(
 
 /// Rattlevote beside Agave: same events, and nothing leaves.
 pub(crate) struct Watch {
-    journal: Guarded,
+    journal: Linked,
     /// The answers to the event in hand.
-    ours: Vec<Vote>,
+    ours: Vec<votor_core::Vote>,
     pub(crate) theirs: Vec<Vote>,
     events: u64,
     votes: u64,
@@ -183,7 +214,8 @@ pub(crate) fn watch(
     afresh: bool,
 ) -> io::Result<Option<Watch>> {
     let Some(dir) = std::env::var_os("RATTLEVOTE_WATCH") else { return Ok(None) };
-    if std::env::var_os("RATTLEVOTE").is_some() {
+    // `open` refuses if both were asked for; whatever it did, this one goes on only to look.
+    if start(false) != Start::Watch {
         return Err(io::Error::other("RATTLEVOTE and RATTLEVOTE_WATCH: choose one"));
     }
     let path = PathBuf::from(dir).join(format!("{me}.watch"));
@@ -192,13 +224,14 @@ pub(crate) fn watch(
         let free = old.into_iter().find(|p| !p.exists()).expect("a free name");
         std::fs::rename(&path, free)?;
     }
-    let mut journal = if path.try_exists()? {
+    let journal = if path.try_exists()? {
         Guarded::open(&path, me.to_bytes()).map_err(why)?
     } else {
         Guarded::create(&path, me.to_bytes(), mine(genesis))?
     };
+    let mut journal = Linked::new(journal, false);
     if root > journal.root() {
-        journal.handle(Event::Rooted(root));
+        journal.tell(Event::Rooted(root));
     }
     info!("{me}: Rattlevote watches, afresh {afresh}, root {}, sends nothing", journal.root());
     Ok(Some(Watch {
@@ -216,17 +249,21 @@ pub(crate) fn watch(
 impl Watch {
     pub(crate) fn see(&mut self, event: Event) -> io::Result<()> {
         let start = Instant::now();
-        self.journal.handle(event);
-        let votes = self.journal.commit()?;
+        let answer = self.journal.answer(event)?;
         self.slowest = self.slowest.max(start.elapsed());
-        self.ours.extend(votes.into_iter().map(vote));
+        // Proved to be `Say`: this one looks on.
+        if let Answer::Say(votes) = answer {
+            self.ours.extend(votes);
+        }
         Ok(())
     }
 
     /// After each event of Agave's. `again`: old votes, which come in no special order.
     pub(crate) fn compare(&mut self, me: &Pubkey, again: bool) {
-        let (mut ours, mut theirs) =
-            (std::mem::take(&mut self.ours), std::mem::take(&mut self.theirs));
+        let (mut ours, theirs) = (std::mem::take(&mut self.ours), std::mem::take(&mut self.theirs));
+        let all = theirs.len();
+        let mut theirs: Vec<_> = theirs.iter().filter_map(self::ours).collect();
+        let known = theirs.len() == all;
         if again {
             ours.sort_by_key(|v| format!("{v:?}"));
             theirs.sort_by_key(|v| format!("{v:?}"));
@@ -235,10 +272,10 @@ impl Watch {
         self.votes += ours.len() as u64;
         if !again {
             for vote in &ours {
-                info!("{me}: Rattlevote would vote: {vote:?}");
+                info!("{me}: Rattlevote would vote: {:?}", self::vote(*vote));
             }
         }
-        if ours != theirs {
+        if !known || !votor_core::same_votes(&ours, &theirs) {
             self.differences += 1;
             error!("{me}: Rattlevote DIFFERS: ours {ours:?}, Agave's {theirs:?}");
         }

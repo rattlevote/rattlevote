@@ -274,7 +274,8 @@ full-certified m s b h le = go (has (eqb b.id) (at m b.slot).certified) refl
         ≡ (is_certified s.now x || same x b)
     old x = has-snoc (same x) s.now.certified b
     go : (t : Bool) → has (eqb b.id) (at m b.slot).certified ≡ t
-        → Full (cond t m (write b.slot (record (at m b.slot) { certified = (at m b.slot).certified ++ [ b.id ] }) m))
+        → Full (cond t m (record (write b.slot (record (at m b.slot) { certified = (at m b.slot).certified ++ [ b.id ] }) m) {
+            facts = m.facts ++ [ M.certified_fact b ] }))
           (record s { now = record (s.now) { certified = s.now.certified ++ [ b ] } })
     go true e = full-by m m s _ h (record {
         root = c.root; out = c.out; chosen = c.chosen; voted = c.voted; skipped = c.skipped;
@@ -290,7 +291,7 @@ full-certified m s b h le = go (has (eqb b.id) (at m b.slot).certified) refl
           let g : has (eqb x.id) (at m x.slot).certified ≡ true = rw p e in
           grind_qf only (g, old x, f)
         known x false f = grind_qf only (c.certified x, old x, f)
-    go false e = full-by m (write b.slot new m) s _ h (record {
+    go false e = full-by m (record (write b.slot new m) { facts = m.facts ++ [ M.certified_fact b ] }) s _ h (record {
         root = c.root; out = c.out;
         chosen = λ x. write-look (λ d. is d.chosen x.id) m b.slot x.slot new le refl ∙ c.chosen x;
         voted = λ k. write-look cell_voted m b.slot k new le refl ∙ c.voted k;

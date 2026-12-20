@@ -5,8 +5,8 @@ from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, drop, eqb, false, inl, inr, length, not, true, ◌&&◌, ◌++◌, ◌∷◌,
     ◌≡◌, ◌⊎◌
 from Rattle.voter.specs use
-    AllLater, block, blocks, cell, cells, number, numbers, vote, votes, waiting
-from Rattle.voter.types use Block, Cell, Vote
+    AllLater, block, blocks, cell, cells, fact, facts, number, numbers, vote, votes, waiting
+from Rattle.voter.types use Block, Cell, Fact, Vote
 from native.List use get_elem?, get_or, replicate, set
 from std.Path use ap, refl, sym, ◌∙◌
 use votor.Spec as S
@@ -66,3 +66,7 @@ pub one-more : {A : Type 0} (n : ℕ) (x : A) → replicate (suc n) x ≡ replic
 unfolding replicate
 one-more zero x = refl
 one-more (suc n) x = ap (λ l. x ∷ l) (one-more n x)
+
+pub facts-snoc : (xs : List Fact) (x : Fact) → facts (xs ++ [ x ]) ≡ facts xs ++ [ fact x ]
+facts-snoc [] x = refl
+facts-snoc (y ∷ ys) x = ap (λ l. fact y ∷ l) (facts-snoc ys x)

@@ -11,7 +11,7 @@ Measured on 19 December 2026 with `agave-votor` 4.3.2, on a MacBook (Apple M3 Pr
 | Scenarios | 112,000 | 5,600 |
 | Differences | **0** | **0** |
 
-In all: 117,600 scenarios, 4,992,779 events, 2,073,697 votes, 245,126 restarts, 13,931 root moves. That was on the Mac. The server ran 16,800 other scenarios (712,768 events), also with 0 differences. A failure prints its seed, so that it can be replayed. Two rules broken on purpose in our program were caught.
+In all: 117,600 scenarios, 4,992,779 events, 2,073,697 votes, 245,126 restarts, 13,931 root moves. That was on the Mac. The server ran 16,800 other scenarios with the proved voter (712,768 events), then 12,800 others with the proved voter and journal (544,427 events), also with 0 differences. A failure prints its seed, so that it can be replayed. Two rules broken on purpose in our program were caught.
 
 Good to know:
 

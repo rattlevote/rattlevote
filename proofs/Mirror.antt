@@ -50,6 +50,13 @@ cell_voted c = given c.chosen || c.skipped
 abbrev pub cell_spoiled : Cell → Bool
 cell_spoiled c = c.skipped || c.rescued || filled c.fallbacks
 
+-- Something that the journal has to remember.
+pub data Fact : Type 0 where
+  voted_fact : Vote → Fact
+  certified_fact : Block → Fact
+  ready_fact : ℕ → Block → Fact
+  rooted_fact : ℕ → Fact
+
 -- The program's state, and the votes that the current event sends.
 pub record Voter : Type 0 where
   pub root : ℕ
@@ -57,6 +64,8 @@ pub record Voter : Type 0 where
   pub cells : List Cell
   pub pending : List Held
   pub out : List Vote
+  -- what the journal does not hold yet
+  pub facts : List Fact
 
 abbrev pub at : Voter → ℕ → Cell
 at m k = cond (ltb k m.root) blank (get_or m.cells (k - m.root) blank)
@@ -76,7 +85,8 @@ abbrev pub write : ℕ → Cell → Voter → Voter
 write k c m = record m { cells = put m.cells (k - m.root) c }
 
 abbrev pub cast : Vote → Voter → Voter
-cast v m = record (write (slot_of v) (mark v (at m (slot_of v))) m) { out = m.out ++ [ v ] }
+cast v m = record (write (slot_of v) (mark v (at m (slot_of v))) m) {
+  out = m.out ++ [ v ]; facts = m.facts ++ [ voted_fact v ] }
 
 abbrev pub may_final : Block → Voter → Bool
 may_final b m =
@@ -133,12 +143,14 @@ abbrev pub learn_certified : Block → Voter → Voter
 learn_certified b m =
   let c : Cell = at m b.slot in
   cond (has (eqb b.id) c.certified) m
-    (write b.slot (record c { certified = c.certified ++ [ b.id ] }) m)
+    (record (write b.slot (record c { certified = c.certified ++ [ b.id ] }) m) {
+      facts = m.facts ++ [ certified_fact b ] })
 
 abbrev pub learn_ready : ℕ → Block → Voter → Voter
 learn_ready k p m =
   let c : Cell = at m k in
-  cond (has (same p) c.ready) m (write k (record c { ready = c.ready ++ [ p ] }) m)
+  cond (has (same p) c.ready) m
+    (record (write k (record c { ready = c.ready ++ [ p ] }) m) { facts = m.facts ++ [ ready_fact k p ] })
 
 abbrev pub on_timeout : ℕ → Voter → Voter
 on_timeout k m = cond (cell_voted (at m k)) m (skip_window k m)
@@ -156,10 +168,13 @@ on_safe_to_skip k m =
   let t : Voter = skip_window k m in
   cond ((at t k).final || (at t k).rescued) t (cast (skip_fallback k) t)
 
-abbrev pub on_rooted : ℕ → Voter → Voter
-on_rooted r m = record m {
+abbrev pub forget : ℕ → Voter → Voter
+forget r m = record m {
   root = r; cells = drop (r - m.root) m.cells;
   pending = keep (λ (q : Held). ltb r q.block.slot) m.pending }
+
+abbrev pub on_rooted : ℕ → Voter → Voter
+on_rooted r m = record (forget r m) { facts = m.facts ++ [ rooted_fact r ] }
 
 -- The votes of a cell, sent again.
 abbrev pub given_votes : ℕ → Option ℕ → List Vote
@@ -200,3 +215,45 @@ react (safe_to_skip k) m = near k m (on_safe_to_skip k m)
 react (standstill k) m = cond (ltb k m.root) m (record m { out = m.out ++ votes_after k m.root m.cells })
 react (rooted r) m = cond (ltb m.root r) (on_rooted r m) m
 react restart m = m
+
+-- The journal -------------------------------------------------------------------------------------------
+
+-- What the program does with a fact that it reads back.
+abbrev pub learn : Fact → Voter → Voter
+learn (voted_fact v) m = write (slot_of v) (mark v (at m (slot_of v))) m
+learn (certified_fact b) m =
+  let c : Cell = at m b.slot in write b.slot (record c { certified = c.certified ++ [ b.id ] }) m
+learn (ready_fact k p) m = let c : Cell = at m k in write k (record c { ready = c.ready ++ [ p ] }) m
+learn (rooted_fact r) m = forget r m
+
+abbrev pub learn_all : List Fact → Voter → Voter
+learn_all [] m = m
+learn_all (f ∷ fs) m = learn_all fs (learn f m)
+
+-- A program that knows of nothing.
+abbrev pub none_yet : Voter
+none_yet = record { root = 0; cells = []; pending = []; out = []; facts = [] }
+
+-- The whole memory, as facts that rebuild it.
+abbrev pub voted_facts : List Vote → List Fact
+voted_facts [] = []
+voted_facts (v ∷ vs) = voted_fact v ∷ voted_facts vs
+
+abbrev pub certified_facts : ℕ → List ℕ → List Fact
+certified_facts k [] = []
+certified_facts k (i ∷ is) = certified_fact (record { slot = k; id = i }) ∷ certified_facts k is
+
+abbrev pub ready_facts : ℕ → List Block → List Fact
+ready_facts k [] = []
+ready_facts k (p ∷ ps) = ready_fact k p ∷ ready_facts k ps
+
+abbrev pub cell_facts : ℕ → Cell → List Fact
+cell_facts k c =
+  voted_facts (cell_votes k c) ++ certified_facts k c.certified ++ ready_facts k c.ready
+
+abbrev pub cells_facts : ℕ → List Cell → List Fact
+cells_facts k [] = []
+cells_facts k (c ∷ cs) = cell_facts k c ++ cells_facts (suc k) cs
+
+abbrev pub all_facts : Voter → List Fact
+all_facts m = rooted_fact m.root ∷ cells_facts m.root m.cells

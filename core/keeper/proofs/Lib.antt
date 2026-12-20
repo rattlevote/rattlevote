@@ -1,0 +1,249 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, [], drop, inl, inr, length, take, ◌++◌, ◌∷◌, ◌≡◌
+from Rattle.core.specs.slice use Gets
+from Rattle.core.specs.Lemmas.Auto use with_lists
+from Rattle.keeper.crate.proofs.Bytes use
+    Cut, cut-both, cut-finds, cut-reads, facts-after, facts-bytes-snoc, fit-snoc, same-ok, same-some
+from Rattle.keeper.specs use
+    AllFit, Commits, Fits, History, Is, Reads, Reopened, WroteAnew, WroteMore, act, block_bytes, event, facts, heard, fact_bytes, facts_bytes, le, mix, sum
+from Rattle.keeper.types use Keeper
+from Rattle.voter.types use
+    Certified, Fact, Finalize, Ready, Rooted, Skip, SkipFallback, Voted
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.keeper.crate.proofs.File use
+    SoFar, committed-anew, committed-more, committed-none, handled, history-ends, history-reads, history-starts,
+    none-there, reopened, rest-short, some-there, votes-two, wrote-anew, wrote-more, wrote-none
+from Rattle.keeper.crate.proofs.Run use Stands, stands-commit, stands-event, stands-first, stands-never
+from Rattle.std.contracts use collections-vec_deque-VecDeque-read-Hidden
+from Rattle.voter.specs use react, voter
+use Rattle.keeper.specs as specs
+use Rattle.keeper.crate.needs as needs
+
+pub mod Bytes
+pub mod Run
+pub mod File
+
+pub ruleset default_tactic = (with_lists, append-nil, append_assoc)
+
+pub get_block-returns-clause-reads {𝓁} : needs.get_block-returns-clause-reads-goal {𝓁}
+get_block-returns-clause-reads known = λ r e.
+  let n : _ = known.get_number-slot.ensures.reads known.in_ok-slot.field-0 known.in_ok-slot.is in
+  let g : _ = subst (Gets (32 ≤ length known.in_ok-slot.field-0.1.now) _) known.in_ok-id.is known.split_first_chunk-id.ensures.value in
+  subst (λ x. known.args.bytes.now ≡ block_bytes x.0 ++ x.1.now) (same-some e)
+    (n.0 ∙ ap (λ l. le 8 known.in_ok-slot.field-0.0 ++ l)
+        (sym (cut-both 32 known.in_ok-slot.field-0.1.now)
+          ∙ ap (λ a. a ++ drop 32 known.in_ok-slot.field-0.1.now) (sym g.1.0)
+          ∙ ap (λ a. known.in_ok-id.field-0.0.now ++ a) (sym g.1.1))
+      ∙ sym (append_assoc (le 8 known.in_ok-slot.field-0.0) known.in_ok-id.field-0.0.now known.in_ok-id.field-0.1.now))
+
+pub get_facts-returns-in_err-fact-clause-none {𝓁} : needs.get_facts-returns-in_err-fact-clause-none-goal {𝓁}
+get_facts-returns-in_err-fact-clause-none known = λ e fs a b.
+  let i : _ = known.loop-rest.invariant in
+  let h : _ = i.2 fs a b in
+  go h.0 h.1 h.2
+  where
+    go : (hs : List Fact) → AllFit hs → known.loop-rest.rest.now ≡ facts_bytes hs → ⊥
+    go [] a e = absurd (grind (e, known.loop-rest-test.is, known.len.ensures.value))
+    go (h ∷ hs) a e = known.get_fact-fact.ensures.none known.in_err-fact.is h (facts_bytes hs) a.0 e
+
+pub get_facts-loop-rest-preserved {𝓁} : needs.get_facts-loop-rest-preserved-goal {𝓁}
+get_facts-loop-rest-preserved known =
+  let i : _ = known.loop-rest.invariant in
+  let f : Fact = known.in_ok-fact.field-0.0 in
+  let after : List ℕ = known.in_ok-fact.field-0.1.now in
+  let r : known.loop-rest.rest.now ≡ fact_bytes f ++ after =
+    known.get_fact-fact.ensures.reads known.in_ok-fact.field-0 known.in_ok-fact.is in
+  let t : _ = known.get_fact-fact.ensures.fits known.in_ok-fact.field-0 known.in_ok-fact.is in
+  ( i.0 ∙ ap (λ l. facts_bytes known.loop-rest.facts ++ l) r
+      ∙ sym (append_assoc (facts_bytes known.loop-rest.facts) (fact_bytes f) after)
+      ∙ ap (λ l. l ++ after) (sym (facts-bytes-snoc known.loop-rest.facts f))
+      ∙ ap (λ l. facts_bytes l ++ after) (sym known.push.ensures.value)
+  , subst AllFit (sym known.push.ensures.value) (fit-snoc known.loop-rest.facts f i.1 t)
+  , λ gs a b. let h : _ = i.2 gs a b in facts-after f known.loop-rest.rest.now after h.0 t h.1 r h.2 )
+
+pub get_record-returns-then-checksum-sum-clause-none {𝓁} : needs.get_record-returns-then-checksum-sum-clause-none-goal {𝓁}
+get_record-returns-then-checksum-sum-clause-none known = λ e fs rest a l b.
+  let n : _ = known.get_number-len.ensures.reads known.in_ok-len.field-0 known.in_ok-len.is in
+  let s : _ = known.get_number-sum.ensures.reads known.in_ok-sum.field-0 known.in_ok-sum.is in
+  let cut : Cut known.args.bytes.now known.in_ok-len.field-0.1.now known.len-2.result
+      known.in_ok-sum.field-0.0 known.in_ok-sum.field-0.1.now = record {
+    front = n.0 ∙ ap (λ m. le 4 m ++ known.in_ok-len.field-0.1.now) (sym known.len-2.is);
+    small = omega (n.1, known.len-2.is);
+    there = omega (known.if-len-len.is, known.len.ensures.value, known.len-2.is);
+    tail = sym known.split_at-body.ensures.rest ∙ s.0;
+    sum_small = s.1 } in
+  let f : _ = cut-finds known.args.chain _ _ _ _ _ fs rest cut l b in
+  absurd (known.if-checksum-sum.is (known.checksum.ensures.value
+    ∙ ap (λ t. sum (mix known.args.chain) t) known.split_at-checked.ensures.front ∙ f.1))
+
+pub get_record-returns-in_err-facts-clause-none {𝓁} : needs.get_record-returns-in_err-facts-clause-none-goal {𝓁}
+get_record-returns-in_err-facts-clause-none known = λ e fs rest a l b.
+  let n : _ = known.get_number-len.ensures.reads known.in_ok-len.field-0 known.in_ok-len.is in
+  let s : _ = known.get_number-sum.ensures.reads known.in_ok-sum.field-0 known.in_ok-sum.is in
+  let cut : Cut known.args.bytes.now known.in_ok-len.field-0.1.now known.len-2.result
+      known.in_ok-sum.field-0.0 known.in_ok-sum.field-0.1.now = record {
+    front = n.0 ∙ ap (λ m. le 4 m ++ known.in_ok-len.field-0.1.now) (sym known.len-2.is);
+    small = omega (n.1, known.len-2.is);
+    there = omega (known.if-len-len.is, known.len.ensures.value, known.len-2.is);
+    tail = sym known.split_at-body.ensures.rest ∙ s.0;
+    sum_small = s.1 } in
+  let f : _ = cut-finds known.args.chain _ _ _ _ _ fs rest cut l b in
+  known.get_facts-facts.ensures.none known.in_err-facts.is fs a (known.split_at-body.ensures.front ∙ f.0)
+
+pub get_record-returns-clause-reads {𝓁} : needs.get_record-returns-clause-reads-goal {𝓁}
+get_record-returns-clause-reads known = λ r e.
+  let n : _ = known.get_number-len.ensures.reads known.in_ok-len.field-0 known.in_ok-len.is in
+  let s : _ = known.get_number-sum.ensures.reads known.in_ok-sum.field-0 known.in_ok-sum.is in
+  let cut : Cut known.args.bytes.now known.in_ok-len.field-0.1.now known.len-2.result
+      known.in_ok-sum.field-0.0 known.in_ok-sum.field-0.1.now = record {
+    front = n.0 ∙ ap (λ m. le 4 m ++ known.in_ok-len.field-0.1.now) (sym known.len-2.is);
+    small = omega (n.1, known.len-2.is);
+    there = omega (known.if-len-len.is, known.len.ensures.value, known.len-2.is);
+    tail = sym known.split_at-body.ensures.rest ∙ s.0;
+    sum_small = s.1 } in
+  let g : _ = known.get_facts-facts.ensures.reads known.in_ok-facts.field-0 known.in_ok-facts.is in
+  subst (λ x. Reads known.args.chain known.args.bytes.now x.0 x.1 x.2.now) (same-some e)
+   (cut-reads known.args.chain _ _ _ _ _ known.in_ok-facts.field-0 cut
+    (sym known.split_at-body.ensures.front ∙ g.0) g.1
+    (sym known.if-checksum-sum.is ∙ known.checksum.ensures.value
+      ∙ ap (λ t. sum (mix known.args.chain) t) known.split_at-checked.ensures.front))
+
+pub new_record-loop-fact-preserved {𝓁} : needs.new_record-loop-fact-preserved-goal {𝓁}
+new_record-loop-fact-preserved known =
+  let i : _ = known.loop-fact.invariant in
+  let f : Fact = known.in-Some.field-0.now in
+  let s : known.loop-fact.fact-iterator ≡ f ∷ known.borrow-next.new = grind (known.next.ensures.value, known.in-Some.is) in
+  ( ap (λ l. l ++ facts_bytes known.borrow-next.new) known.put_fact.ensures.value
+      ∙ append_assoc known.loop-fact.body (fact_bytes f) (facts_bytes known.borrow-next.new)
+      ∙ ap (λ l. known.loop-fact.body ++ facts_bytes l) (sym s) ∙ i.0
+  , λ a. i.1 (subst AllFit (sym s) (known.put_fact.ensures.fits, a)) )
+
+pub history-loop-rest-init {𝓁} : needs.history-loop-rest-init-goal {𝓁}
+history-loop-rest-init known =
+  subst (λ r. SoFar known.args.owner.now known.args.bytes.now r known.header-expected.result.1 known.blank-voter.result)
+    (sym known.split_at-head.ensures.rest)
+    (history-starts known.args.owner.now known.args.bytes.now known.header-expected.result.1 known.blank-voter.result
+      (sym known.split_at-head.ensures.front ∙ known.same_bytes.ensures.value known.if-not-same_bytes.is
+        ∙ known.deref.ensures.value ∙ known.header-expected.ensures.value.0)
+      known.header-expected.ensures.value.1 known.blank-voter.ensures.value)
+
+pub history-loop-rest-preserved {𝓁} : needs.history-loop-rest-preserved-goal {𝓁}
+history-loop-rest-preserved known =
+  history-reads known.args.owner.now known.args.bytes.now known.loop-rest.rest.now known.in-Some.field-0.2.now
+    known.loop-rest.chain known.in-Some.field-0.1 known.loop-rest.voter known.borrow-recall_all.new
+    known.in-Some.field-0.0 known.loop-rest.invariant
+    (known.get_record.ensures.reads known.in-Some.field-0 known.in-Some.is)
+    (known.recall_all.ensures.value known.if-not-recall_all.is)
+
+pub history-returns {𝓁} : needs.history-returns-goal {𝓁}
+history-returns known = λ r e.
+  subst (λ x. History known.args.owner.now known.args.bytes.now x.0 x.1 x.2) (same-ok e)
+    (history-ends known.args.owner.now known.args.bytes.now known.loop-rest.rest.now known.loop-rest.chain
+      (known.len-2.result - known.len-3.result) known.loop-rest.voter known.loop-rest.invariant
+      (known.get_record.ensures.none known.in-None.is) (omega (known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value, rest-short known.args.owner.now known.args.bytes.now known.loop-rest.rest.now known.loop-rest.chain known.loop-rest.voter known.loop-rest.invariant)))
+
+pub impl-Keeper-D-open-returns {𝓁} : ⦃the-collections-vec_deque-VecDeque-read : collections-vec_deque-VecDeque-read-Hidden {𝓁}⦄
+    → needs.impl-Keeper-D-open-returns-goal {𝓁}
+impl-Keeper-D-open-returns generics known = λ k e.
+  let f : _ = known.read-bytes.ensures.value known.in-Some.field-0 known.in-Some.is in
+  subst (Reopened generics.D-Disk.text known.args.owner (generics.D-Disk.text known.args.disk)) (same-ok e)
+    (reopened generics.D-Disk.text known.args.owner (generics.D-Disk.text known.args.disk) _ known.in_ok-voter.field-0.2
+      (subst (λ b. History known.args.owner b known.in_ok-voter.field-0.0 known.in_ok-voter.field-0.1 known.in_ok-voter.field-0.2)
+        (known.deref.ensures.value ∙ f.0) (known.history-voter.ensures.value known.in_ok-voter.field-0 known.in_ok-voter.is))
+      (known.keep.ensures.value known.if-not-keep.is ∙ ap (λ x. take known.in_ok-voter.field-0.2 x) f.1)
+      refl known.new.ensures.value refl)
+
+pub impl-Keeper-D-handle-returns {𝓁} : ⦃the-collections-vec_deque-VecDeque-read : collections-vec_deque-VecDeque-read-Hidden {𝓁}⦄
+    → needs.impl-Keeper-D-handle-returns-goal {𝓁}
+impl-Keeper-D-handle-returns generics known = λ o n i.
+  subst (λ x. Is generics.D-Disk.text o x (act n (heard (event known.args.event))).0) (sym known.end-self)
+    (handled generics.D-Disk.text o known.args.self.old known.borrow-handle-2.new known.borrow-handle.new
+      known.borrow-append-2.new known.args.event n known.if-broken.is
+      (subst (λ l. voter known.borrow-handle-2.new known.borrow-handle.new ≡ react (event known.args.event) (voter known.args.self.old.voter l))
+        known.new-out.ensures.value known.handle.ensures.value)
+      known.append.ensures.elements i)
+
+pub impl-Keeper-D-commit-returns-clause-sends {𝓁} : ⦃the-collections-vec_deque-VecDeque-read : collections-vec_deque-VecDeque-read-Hidden {𝓁}⦄
+    → needs.impl-Keeper-D-commit-returns-clause-sends-goal {𝓁}
+impl-Keeper-D-commit-returns-clause-sends generics known = λ votes e o n i.
+  let v : known.take.result ≡ votes = same-some e in
+  let b : _ = known.if-broken.is in
+  let m : known.args.self.new ≡ record known.if-len-gt0.self { waiting = [] } =
+    known.end-self ∙ ap (λ w. record known.if-len-gt0.self { waiting = w }) known.take.ensures.left in
+  subst (λ x. Commits generics.D-Disk.text o n known.args.self.new (specs.votes x)) (sym known.take.ensures.taken ∙ v)
+    (elim known.if-len-gt0.branch [
+        inl way ↦ elim way.if-size-gt1048576.branch [
+            inl big ↦
+              subst (λ x. Commits generics.D-Disk.text o n known.args.self.new (specs.votes x))
+                (ap (λ (x : Keeper generics.D.Value). x.waiting) (sym (way.self-is ∙ big.self-is)))
+                (committed-anew generics.D-Disk.text o known.args.self.old big.borrow-write_anew.new known.args.self.new n b
+                  (big.write_anew-saved.ensures.value (sym big.saved-is ∙ way.if-not-saved.is))
+                  (m ∙ ap (λ (x : Keeper generics.D.Value). record x { waiting = [] }) (way.self-is ∙ big.self-is)) i)
+          | inr small ↦
+              subst (λ x. Commits generics.D-Disk.text o n known.args.self.new (specs.votes x))
+                (ap (λ (x : Keeper generics.D.Value). x.waiting) (sym (way.self-is ∙ small.self-is)))
+                (committed-more generics.D-Disk.text o known.args.self.old small.borrow-write_more.new known.args.self.new n b
+                  (some-there known.args.self.old.waiting (omega (way.if-len-gt0.is, known.len.ensures.value)))
+                  (small.write_more-saved.ensures.value (sym small.saved-is ∙ way.if-not-saved.is))
+                  (m ∙ ap (λ (x : Keeper generics.D.Value). record x { waiting = [] }) (way.self-is ∙ small.self-is)) i) ]
+      | inr way ↦ subst (λ x. Commits generics.D-Disk.text o n known.args.self.new (specs.votes x))
+          (ap (λ (x : Keeper generics.D.Value). x.waiting) (sym way.self-is))
+          (committed-none generics.D-Disk.text o known.args.self.old known.args.self.new n b
+            (none-there known.args.self.old.waiting (omega (way.if-len-gt0.is, known.len.ensures.value)))
+            (m ∙ ap (λ (x : Keeper generics.D.Value). record x { waiting = [] }) way.self-is) i) ])
+
+pub impl-Keeper-D-write_more-returns {𝓁} : ⦃the-collections-vec_deque-VecDeque-read : collections-vec_deque-VecDeque-read-Hidden {𝓁}⦄
+    → needs.impl-Keeper-D-write_more-returns-goal {𝓁}
+impl-Keeper-D-write_more-returns generics known = λ e.
+  subst (λ x. WroteMore generics.D-Disk.text known.args.self.old x) (sym known.end-self)
+    (wrote-more generics.D-Disk.text known.args.self.old _ known.take_facts-facts.result known.in-Some.field-0.0
+      (refl, refl, refl, known.take_facts-facts.ensures.value) (ap facts known.take_facts-facts.ensures.gives)
+      (some-there known.take_facts-facts.result (omega (known.if-len-eq0.is, known.len.ensures.value)))
+      (known.add.ensures.value e ∙ ap (λ x. generics.D-Disk.text known.args.self.old.disk ++ x) known.deref.ensures.value)
+      (known.new_record-bytes.ensures.value known.in-Some.field-0 known.in-Some.is))
+
+pub impl-Keeper-D-write_anew-returns {𝓁} : ⦃the-collections-vec_deque-VecDeque-read : collections-vec_deque-VecDeque-read-Hidden {𝓁}⦄
+    → needs.impl-Keeper-D-write_anew-returns-goal {𝓁}
+impl-Keeper-D-write_anew-returns generics known = λ e.
+  subst (λ x. WroteAnew generics.D-Disk.text known.args.self.old x) (sym known.end-self)
+    (wrote-anew generics.D-Disk.text known.args.self.old _ known.all_facts-facts.result known.header-bytes.result.0
+      known.in-Some.field-0.0 known.header-bytes.result.1
+      (refl, refl, refl, known.take_facts.ensures.value) known.all_facts-facts.ensures.value
+      (known.replace.ensures.value e ∙ known.deref.ensures.value ∙ known.append.ensures.elements)
+      known.header-bytes.ensures.value.0 known.header-bytes.ensures.value.1
+      (known.new_record-record.ensures.value known.in-Some.field-0 known.in-Some.is))
+
+pub play-loop-event-init {𝓁} : ⦃the-collections-vec_deque-VecDeque-read : collections-vec_deque-VecDeque-read-Hidden {𝓁}⦄
+    → needs.play-loop-event-init-goal {𝓁}
+play-loop-event-init generics known =
+  elim known.create-keeper.ensures.value [
+    inl i ↦ subst (λ l. Stands generics.D-Disk.text known.args.owner known.create-keeper.result (specs.votes l))
+      (sym known.new-votes.ensures.value)
+      (stands-first generics.D-Disk.text known.args.owner known.args.genesis known.create-keeper.result i)
+  | inr b ↦ absurd (grind (b, known.is_broken.ensures.value, known.if-is_broken.is)) ]
+
+pub play-returns-else-commit {𝓁} : ⦃the-collections-vec_deque-VecDeque-read : collections-vec_deque-VecDeque-read-Hidden {𝓁}⦄
+    → needs.play-returns-else-commit-goal {𝓁}
+play-returns-else-commit generics known =
+  stands-never generics.D-Disk.text known.args.owner known.loop-event.keeper (specs.votes known.loop-event.votes) known.loop-event.invariant
+
+pub play-returns {𝓁} : ⦃the-collections-vec_deque-VecDeque-read : collections-vec_deque-VecDeque-read-Hidden {𝓁}⦄
+    → needs.play-returns-goal {𝓁}
+play-returns generics known =
+  stands-never generics.D-Disk.text known.args.owner known.loop-event.keeper (specs.votes known.loop-event.votes) known.loop-event.invariant
+
+pub play-loop-event-preserved {𝓁} : ⦃the-collections-vec_deque-VecDeque-read : collections-vec_deque-VecDeque-read-Hidden {𝓁}⦄
+    → needs.play-loop-event-preserved-goal {𝓁}
+play-loop-event-preserved generics known =
+  subst (Stands generics.D-Disk.text known.args.owner known.borrow-commit.new)
+    (sym (ap specs.votes known.append.ensures.elements ∙ votes-two known.loop-event.votes known.in-Some-commit.field-0))
+    (stands-commit generics.D-Disk.text known.args.owner known.borrow-handle.new known.borrow-commit.new
+      (specs.votes known.loop-event.votes) known.in-Some-commit.field-0
+      (known.commit-sent.ensures.sends known.in-Some-commit.field-0 known.in-Some-commit.is known.args.owner)
+      (stands-event generics.D-Disk.text known.args.owner known.loop-event.keeper known.borrow-handle.new
+        (specs.votes known.loop-event.votes) known.in-Some.field-0
+        (known.handle.ensures.value known.args.owner) known.loop-event.invariant))

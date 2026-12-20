@@ -2,9 +2,9 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌
 from Rattle.voter.types use
-    Block, Cell, Event, Finalize, FirstShred, LeaderTimeout, NotarFallback, Notarize, Notarized,
-    ParentReady, Replayed, Rooted, SafeToNotar, SafeToSkip, Skip, SkipFallback, Standstill, Timeout,
-    Vote, Voter
+    Block, Cell, Certified, Event, Fact, Finalize, FirstShred, LeaderTimeout, NotarFallback, Notarize, Notarized,
+    ParentReady, Ready, Replayed, Rooted, SafeToNotar, SafeToSkip, Skip, SkipFallback, Standstill, Timeout,
+    Vote, Voted, Voter
 from RattleOwnership.References use RefValue
 from native.List use length, replicate
 from native.Bool use ltb
@@ -16,8 +16,10 @@ pub from votor.Spec use standstill, held, has, same, slot_of, starts_window
 pub from votor_proofs.Mirror use
     cell_votes, on_leader_timeout, on_replayed, on_safe_to_notar, on_safe_to_skip, on_timeout, react,
     at, blank, cast, cell_spoiled, cell_voted, check_pending, is, learn_certified, learn_ready, mark,
+    all_facts, cell_facts, certified_fact, forget, learn, ready_fact, voted_fact,
     may_notar, on_rooted, skip_window, try_final, try_notar, try_skip
 pub from votor_proofs.Theorem use start
+pub from votor_proofs.Node use saved
 pub from votor_proofs.Follow use SameVotes
 use votor.Spec as S
 use votor_proofs.Theorem as T
@@ -73,16 +75,27 @@ abbrev pub waiting : List (Block × Block) → List S.Held
 waiting [] = []
 waiting (x ∷ xs) = S.held (block x.0) (block x.1) ∷ waiting xs
 
+abbrev pub fact : Fact → M.Fact
+fact (Voted v) = M.voted_fact (vote v)
+fact (Certified b) = M.certified_fact (block b)
+fact (Ready k p) = M.ready_fact k (block p)
+fact (Fact.Rooted k) = M.rooted_fact k
+
+abbrev pub facts : List Fact → List M.Fact
+facts [] = []
+facts (x ∷ xs) = fact x ∷ facts xs
+
 -- The program's state and the votes it has to send, as the mirror has them.
 abbrev pub voter : Voter → List Vote → M.Voter
 voter v out = record {
-  root = v.root; cells = cells v.cells; pending = waiting v.pending; out = votes out }
+  root = v.root; cells = cells v.cells; pending = waiting v.pending; out = votes out;
+  facts = facts v.facts }
 
 abbrev pub mind : Voter → M.Voter
 mind v = voter v []
 
 abbrev pub from_root : ℕ → M.Voter
-from_root r = record { root = r; cells = []; pending = []; out = [] }
+from_root r = record { root = r; cells = []; pending = []; out = []; facts = [] }
 
 -- A cell that is there, or a blank one.
 abbrev pub Shows : M.Cell → Option (RefValue Cell) → Type 0
@@ -93,9 +106,6 @@ Shows c none = blank ≡ c
 abbrev pub grown : ℕ → M.Voter → M.Voter
 grown k m = record m {
   cells = m.cells ++ replicate (suc (k - m.root) - length m.cells) blank }
-
-abbrev pub marked : S.Vote → M.Voter → M.Voter
-marked v m = M.write (S.slot_of v) (M.mark v (M.at m (S.slot_of v))) m
 
 abbrev pub shredded : ℕ → M.Voter → M.Voter
 shredded k m = M.write k (record (M.at m k) { shred = true }) m

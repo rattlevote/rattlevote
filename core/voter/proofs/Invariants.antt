@@ -5,10 +5,10 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use [], cond, drop, eqb, length, ltb, not, take, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
 from Rattle.voter.crate.given use
     has_block-given, has_id-given, impl-Voter-check_pending-given, impl-Voter-grow-given,
-    cell_votes-given, replay-given, impl-Voter-on_standstill-given, impl-Voter-set_root-given, impl-Voter-wait-given
+    cell_facts-given, cell_votes-given, impl-Voter-all_facts-given, replay-given, impl-Voter-on_standstill-given, impl-Voter-set_root-given, impl-Voter-wait-given
 from Rattle.voter.specs use
     AllLater, at, blank, block, blocks, cell_voted, cells, has, held, mind, number, numbers, same,
-    cell, events, try_notar, voter, votes, waiting
+    cell, events, facts, try_notar, voter, votes, waiting
 from native.List use replicate
 from votor.Spec use Held, keep
 from votor_proofs.Mirror use each, insert_once, unvoted
@@ -95,3 +95,25 @@ replay = record {
   loop-event = λ now.
     votes now.votes ++ T.sent (mind now.voter) (events now.event-iterator)
       ≡ T.sent (T.start (block now.args.genesis)) (events now.args.events) }
+
+abbrev pub impl-Voter-all_facts {𝓁} : impl-Voter-all_facts-given {𝓁, _}
+impl-Voter-all_facts = record {
+  loop-i = λ now.
+    let v = now.args.self.now in
+    (now.i-end ≡ length v.cells)
+    × (facts now.facts ++ M.cells_facts (v.root + now.i) (cells (drop now.i v.cells)) ≡ M.all_facts (mind v)) }
+
+abbrev pub cell_facts {𝓁} : cell_facts-given {𝓁, _}
+cell_facts = record {
+  loop-vote = λ now.
+    facts now.facts.old ++ M.voted_facts (votes now.vote-iterator)
+      ≡ facts now.args.facts.old ++ M.voted_facts (M.cell_votes now.args.slot (cell now.args.cell.now));
+  loop-id = λ now.
+    let c = cell now.args.cell.now in
+    facts now.facts.old ++ M.certified_facts now.args.slot (numbers now.id-iterator)
+      ≡ facts now.args.facts.old ++ M.voted_facts (M.cell_votes now.args.slot c)
+        ++ M.certified_facts now.args.slot c.certified;
+  loop-parent = λ now.
+    let c = cell now.args.cell.now in
+    facts now.facts.old ++ M.ready_facts now.args.slot (blocks now.parent-iterator)
+      ≡ facts now.args.facts.old ++ M.cell_facts now.args.slot c }

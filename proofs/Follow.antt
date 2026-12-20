@@ -69,8 +69,9 @@ full-notarized m s b h le =
     (subst (λ r. r ≤ b.slot) (sym (same-root (has (eqb b.id) (at m b.slot).certified))) le)
   where
     same-root : (t : Bool)
-        → (cond t m (write b.slot
-            (record (at m b.slot) { certified = (at m b.slot).certified ++ [ b.id ] }) m)).root ≡ m.root
+        → (cond t m (record (write b.slot
+            (record (at m b.slot) { certified = (at m b.slot).certified ++ [ b.id ] }) m) {
+            facts = m.facts ++ [ M.certified_fact b ] })).root ≡ m.root
     same-root true = refl
     same-root false = refl
 

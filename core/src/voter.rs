@@ -195,9 +195,7 @@ impl Voter {
         let vote = Vote::Notarize(genesis);
         voter.remember(&vote);
         voter.facts.push(Fact::Voted(vote));
-        if voter.certify(&genesis) {
-            voter.facts.push(Fact::Certified(genesis));
-        }
+        voter.certify(genesis);
         voter
     }
 
@@ -212,28 +210,34 @@ impl Voter {
         self.cells[(slot - self.root) as usize].mark(vote);
     }
 
-    /// Says whether this is new.
-    fn certify(&mut self, block: &Block) -> bool {
-        if let Some(c) = self.cell(block.slot) {
-            if has_id(&c.certified, &block.id) {
-                return false;
-            }
-        }
+    fn note_certified(&mut self, block: &Block) {
         self.grow(block.slot);
         self.cells[(block.slot - self.root) as usize].certified.push(block.id);
-        true
     }
 
-    /// Says whether this is new.
-    fn prepare(&mut self, slot: Slot, parent: &Block) -> bool {
-        if let Some(c) = self.cell(slot) {
-            if has_block(&c.ready, parent) {
-                return false;
-            }
-        }
+    fn note_ready(&mut self, slot: Slot, parent: &Block) {
         self.grow(slot);
         self.cells[(slot - self.root) as usize].ready.push(*parent);
-        true
+    }
+
+    fn certify(&mut self, block: Block) {
+        if let Some(c) = self.cell(block.slot) {
+            if has_id(&c.certified, &block.id) {
+                return;
+            }
+        }
+        self.note_certified(&block);
+        self.facts.push(Fact::Certified(block));
+    }
+
+    fn prepare(&mut self, slot: Slot, parent: Block) {
+        if let Some(c) = self.cell(slot) {
+            if has_block(&c.ready, &parent) {
+                return;
+            }
+        }
+        self.note_ready(slot, &parent);
+        self.facts.push(Fact::Ready(slot, parent));
     }
 
     fn see_shred(&mut self, slot: Slot) {
@@ -357,19 +361,7 @@ impl Voter {
         let mut facts = Vec::new();
         facts.push(Fact::Rooted(self.root));
         for i in 0..self.cells.len() {
-            let slot = self.root + i as Slot;
-            let cell = &self.cells[i];
-            let mut votes = Vec::new();
-            cell_votes(slot, cell, &mut votes);
-            for vote in votes {
-                facts.push(Fact::Voted(vote));
-            }
-            for &id in &cell.certified {
-                facts.push(Fact::Certified(Block { slot, id }));
-            }
-            for &parent in &cell.ready {
-                facts.push(Fact::Ready(slot, parent));
-            }
+            cell_facts(self.root + i as Slot, &self.cells[i], &mut facts);
         }
         facts
     }
@@ -387,13 +379,13 @@ impl Voter {
                 if !self.in_reach(block.slot) {
                     return false;
                 }
-                self.certify(&block);
+                self.note_certified(&block);
             }
             Fact::Ready(slot, parent) => {
                 if !self.in_reach(slot) {
                     return false;
                 }
-                self.prepare(slot, &parent);
+                self.note_ready(slot, &parent);
             }
             Fact::Rooted(slot) => {
                 if slot < self.root {
@@ -427,17 +419,13 @@ impl Voter {
 
     /// [R12]
     fn on_notarized(&mut self, block: Block, out: &mut Vec<Vote>) {
-        if self.certify(&block) {
-            self.facts.push(Fact::Certified(block));
-        }
+        self.certify(block);
         self.try_final(&block, out);
     }
 
     /// [R13]
     fn on_parent_ready(&mut self, slot: Slot, parent: Block, out: &mut Vec<Vote>) {
-        if self.prepare(slot, &parent) {
-            self.facts.push(Fact::Ready(slot, parent));
-        }
+        self.prepare(slot, parent);
         self.check_pending(out);
     }
 
@@ -578,6 +566,20 @@ fn cell_votes(slot: Slot, cell: &Cell, out: &mut Vec<Vote>) {
     }
     if cell.rescued {
         out.push(Vote::SkipFallback(slot));
+    }
+}
+
+fn cell_facts(slot: Slot, cell: &Cell, facts: &mut Vec<Fact>) {
+    let mut votes = Vec::new();
+    cell_votes(slot, cell, &mut votes);
+    for vote in votes {
+        facts.push(Fact::Voted(vote));
+    }
+    for &id in &cell.certified {
+        facts.push(Fact::Certified(Block { slot, id }));
+    }
+    for &parent in &cell.ready {
+        facts.push(Fact::Ready(slot, parent));
     }
 }
 

@@ -1,0 +1,200 @@
+-- The file that a stop leaves, whichever byte it stops at, and every run of the program.
+--
+-- What is assumed of the machine is `Left`: a stop keeps all that the disk said it holds, then a
+-- beginning of the record that was being added, if there was one; or the old file or the new one,
+-- whole, if the file was being replaced.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use List, [], cond, inl, inr, length, true, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌, false
+from Rattle.keeper.crate.proofs.Bytes use record-read
+from Rattle.keeper.crate.proofs.File use file-snoc, records-fit-snoc, records-snoc
+from Rattle.keeper.specs use
+    AllFit, Commits, Holds, Is, NoRecord, RecordsFit, Reopened, act, block, event, facts, facts_bytes, file,
+    first, from_root, header, heard, last, mind, next, opened, record_bytes, records, seed, stream, votes
+from Rattle.keeper.types use Keeper
+from Rattle.voter.types use Block, Event, Fact, Vote
+from std.List use Mem, append-nil, append_assoc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from votor_proofs.Keeper use Never, Sound, sound-act, sound-first, sound-never
+from votor_proofs.Node use
+    Act, Duty, Node, boot, commit, commit_anew, lost, resume, stop, stop_late, stop_late_anew
+use votor.Spec as S
+use votor_proofs.Mirror as M
+
+unfront : (a x y : List ℕ) → a ++ x ≡ a ++ y → x ≡ y
+unfront [] x y e = e
+unfront (b ∷ l) x y e = unfront l x y (grind (e))
+
+-- A file says which records it holds, in one way only.
+same-records : (c : ℕ) (rs ss : List (List Fact)) (x y : List ℕ) → RecordsFit rs → RecordsFit ss
+    → NoRecord (last c rs) x → NoRecord (last c ss) y
+    → stream c rs ++ x ≡ stream c ss ++ y → rs ≡ ss
+same-records c [] [] x y f g n m e = refl
+same-records c [] (s ∷ ss) x y f g n m e =
+  absurd (n s (stream (next c s) ss ++ y) g.0.1 g.0.0
+    (e ∙ append_assoc (record_bytes c s) (stream (next c s) ss) y))
+same-records c (r ∷ rs) [] x y f g n m e =
+  absurd (m r (stream (next c r) rs ++ x) f.0.1 f.0.0
+    (sym e ∙ append_assoc (record_bytes c r) (stream (next c r) rs) x))
+same-records c (r ∷ rs) (s ∷ ss) x y f g n m e =
+  let d : (r ≡ s) × (stream (next c r) rs ++ x ≡ stream (next c s) ss ++ y) =
+    record-read c r s _ _ f.0.1 g.0.1 f.0.0 g.0.0
+      (sym (append_assoc (record_bytes c r) (stream (next c r) rs) x) ∙ e
+        ∙ append_assoc (record_bytes c s) (stream (next c s) ss) y) in
+  let t : stream (next c r) rs ++ x ≡ stream (next c r) ss ++ y =
+    d.1 ∙ ap (λ z. stream (next c z) ss ++ y) (sym d.0) in
+  let w : rs ≡ ss = same-records (next c r) rs ss x y f.1 g.1 n
+    (subst (λ z. NoRecord (last (next c z) ss) y) (sym d.0) m) t in
+  ap (λ z. z ∷ rs) d.0 ∙ ap (λ l. s ∷ l) w
+
+-- The beginning of a record, short of one byte or more, is no record.
+cut-short : (c : ℕ) (r : List Fact) (p q : List ℕ) (b : ℕ) → AllFit r → length (facts_bytes r) < 2 ^ 32
+    → p ++ (b ∷ q) ≡ record_bytes c r → NoRecord c p
+cut-short c r p q b f l e fs rest g k h =
+  let d : (fs ≡ r) × (rest ++ (b ∷ q) ≡ []) =
+    record-read c fs r (rest ++ (b ∷ q)) [] g f k l
+      (sym (append_assoc (record_bytes c fs) rest (b ∷ q)) ∙ ap (λ z. z ++ (b ∷ q)) (sym h) ∙ e
+        ∙ sym (append-nil (record_bytes c r))) in
+  ends rest d.1
+  where
+    ends : (z : List ℕ) → z ++ (b ∷ q) ≡ [] → ⊥
+    ends [] x = absurd grind_qf
+    ends (y ∷ z) x = absurd grind_qf
+
+nothing-left : (c : ℕ) → NoRecord c []
+nothing-left c fs rest f l e = absurd grind_qf
+
+-- The file as the disk may hold it after a stop.
+pub data Left {D : Type 0} (text : D → List ℕ) (o : List ℕ) (k : Keeper D) (found : List ℕ) : Type 0 where
+  as_it_was : found ≡ text k.disk → Left text o k found
+  -- `p` is what the disk has of the record that `commit` was adding
+  adding : (r : List Fact) (p q : List ℕ) → AllFit r → length (facts_bytes r) < 2 ^ 32
+    → facts r ≡ (mind k.voter).facts → p ++ q ≡ record_bytes k.chain r
+    → found ≡ text k.disk ++ p → Left text o k found
+  replaced : (r : List Fact) → AllFit r → length (facts_bytes r) < 2 ^ 32
+    → facts r ≡ M.all_facts (mind k.voter) → found ≡ file o [ r ] → Left text o k found
+
+-- Opening what a stop left gives one of the three states that the model has for it.
+abbrev pub After : {D : Type 0} → (D → List ℕ) → List ℕ → Keeper D → Node → Type 0
+After text o k n =
+  Is text o k (boot n.disk) ⊎ (Is text o k (boot (n.disk ++ [ n.mind.facts ])) ⊎ Is text o k (boot [ M.all_facts n.mind ]))
+
+reads-back : {D : Type 0} (text : D → List ℕ) (o found p : List ℕ) (k : Keeper D) (rs : List (List Fact))
+    → RecordsFit rs → found ≡ file o rs ++ p → NoRecord (last (seed o) rs) p
+    → Reopened text o found k → Is text o k (boot (records rs))
+reads-back text o found p k rs f e n h =
+  let a : header o ++ (stream (seed o) h.0 ++ h.1) ≡ header o ++ (stream (seed o) rs ++ p) =
+    sym (append_assoc (header o) (stream (seed o) h.0) h.1) ∙ sym h.3 ∙ e
+      ∙ append_assoc (header o) (stream (seed o) rs) p in
+  let w : h.0 ≡ rs = same-records (seed o) h.0 rs h.1 p h.2 f h.4 n (unfront (header o) _ _ a) in
+  subst (λ z. Is text o k (boot (records z))) w h.5
+
+pub after-stop : {D : Type 0} (text : D → List ℕ) (o found : List ℕ) (k l : Keeper D) (n : Node)
+    → k.broken ≡ false → Is text o k n → Left text o k found → Reopened text o found l → After text o l n
+after-stop text o found k l n b i (as_it_was e) h =
+  let t : _ = i.2 b in
+  let d : _ = t.2 in
+  inl (subst (λ z. Is text o l (boot z)) d.2
+    (reads-back text o found [] l d.0 d.1 (e ∙ d.3 ∙ sym (append-nil (file o d.0))) (nothing-left _) h))
+after-stop text o found k l n b i (replaced r f m a e) h =
+  let t : _ = i.2 b in
+  inr (inr (subst (λ z. Is text o l (boot [ z ])) (a ∙ ap (λ (x : M.Voter). M.all_facts x) (sym t.0))
+    (reads-back text o found [] l [ r ] ((m, f), tt) (e ∙ sym (append-nil (file o [ r ]))) (nothing-left _) h)))
+after-stop text o found k l n b i (adding r p [] f m a w e) h =
+  let t : _ = i.2 b in
+  let d : _ = t.2 in
+  let x : found ≡ file o (d.0 ++ [ r ]) ++ [] =
+    e ∙ ap (λ z. z ++ p) d.3 ∙ ap (λ z. file o d.0 ++ z) (sym (append-nil p) ∙ w ∙ ap (λ c. record_bytes c r) d.4)
+      ∙ sym (file-snoc o d.0 r) ∙ sym (append-nil (file o (d.0 ++ [ r ]))) in
+  inr (inl (subst (λ z. Is text o l (boot z))
+    (records-snoc d.0 r ∙ ap (λ z. z ++ [ facts r ]) d.2 ∙ ap (λ z. n.disk ++ [ z ]) (a ∙ ap (λ (v : M.Voter). v.facts) (sym t.0)))
+    (reads-back text o found [] l (d.0 ++ [ r ]) (records-fit-snoc d.0 r d.1 m f) x (nothing-left _) h)))
+after-stop text o found k l n b i (adding r p (z ∷ q) f m a w e) h =
+  let t : _ = i.2 b in
+  let d : _ = t.2 in
+  inl (subst (λ z. Is text o l (boot z)) d.2
+    (reads-back text o found p l d.0 d.1 (e ∙ ap (λ z. z ++ p) d.3)
+      (cut-short _ r p q z f m (w ∙ ap (λ c. record_bytes c r) d.4)) h))
+
+-- Every run -------------------------------------------------------------------------------------------------
+
+-- The program as it runs, and the votes that it has sent. Each step asks for what the contract of its
+-- function in src/lib.rt promises, and for nothing else of the program.
+pub data Run {D : Type 0} (text : D → List ℕ) (o : List ℕ) (g : Block) : Keeper D → List S.Vote → Type 0 where
+  created : (k : Keeper D) → Is text o k (first (block g)) → Run text o g k []
+  handled : (k l : Keeper D) (vs : List S.Vote) (e : Event) → Run text o g k vs
+    → ((n : Node) → Is text o k n → Is text o l (act n (heard (event e))).0)
+    → Run text o g l vs
+  committed : (k l : Keeper D) (vs : List S.Vote) (sent : List Vote) → Run text o g k vs
+    → ((n : Node) → Is text o k n → Commits text o n l (votes sent))
+    → Run text o g l (vs ++ votes sent)
+  -- a stop at any moment, and `open`
+  stopped : (k l : Keeper D) (vs : List S.Vote) (found : List ℕ) → Run text o g k vs
+    → k.broken ≡ false → Left text o k found → Reopened text o found l → Run text o g l vs
+  -- the file was lost, and `resume` names a slot later than every slot voted in
+  resumed : (k l : Keeper D) (vs : List S.Vote) (from : ℕ) → Run text o g k vs
+    → ((v : S.Vote) → Mem v vs → S.slot_of v < from)
+    → Is text o l (opened (from_root from)) → Run text o g l vs
+
+-- The program is in a state of the model that these votes led to.
+abbrev pub Stands : {D : Type 0} → (D → List ℕ) → List ℕ → Keeper D → List S.Vote → Type 0
+Stands text o k vs = (n : Node) × Is text o k n × Sound vs n
+
+pub stands-first : {D : Type 0} (text : D → List ℕ) (o : List ℕ) (g : Block) (k : Keeper D)
+    → Is text o k (first (block g)) → Stands text o k []
+stands-first text o g k i = (first (block g), i, sound-first (block g))
+
+pub stands-event : {D : Type 0} (text : D → List ℕ) (o : List ℕ) (k l : Keeper D) (vs : List S.Vote) (e : Event)
+    → ((n : Node) → Is text o k n → Is text o l (act n (heard (event e))).0)
+    → Stands text o k vs → Stands text o l vs
+stands-event text o k l vs e h f =
+  ( (act f.0 (heard (event e))).0, h f.0 f.1
+  , subst (λ z. Sound z (act f.0 (heard (event e))).0) (append-nil vs) (sound-act vs f.0 (heard (event e)) f.2 tt) )
+
+pub stands-commit : {D : Type 0} (text : D → List ℕ) (o : List ℕ) (k l : Keeper D) (vs : List S.Vote)
+      (sent : List Vote)
+    → ((n : Node) → Is text o k n → Commits text o n l (votes sent))
+    → Stands text o k vs → Stands text o l (vs ++ votes sent)
+stands-commit text o k l vs sent h f =
+  let c : _ = h f.0 f.1 in
+  ( (act f.0 c.0).0, c.2
+  , subst (λ z. Sound (vs ++ z) (act f.0 c.0).0) (sym c.3) (sound-act vs f.0 c.0 f.2 (no-duty c.0 c.1)) )
+  where
+    no-duty : (a : Act) → (a ≡ commit) ⊎ (a ≡ commit_anew) → Duty vs a
+    no-duty a (inl e) = subst (Duty vs) (sym e) tt
+    no-duty a (inr e) = subst (Duty vs) (sym e) tt
+
+pub stands-never : {D : Type 0} (text : D → List ℕ) (o : List ℕ) (k : Keeper D) (vs : List S.Vote)
+    → Stands text o k vs → Never vs
+stands-never text o k vs f = sound-never vs f.0 f.2
+
+follow : {D : Type 0} (text : D → List ℕ) (o : List ℕ) (g : Block) (k : Keeper D) (vs : List S.Vote)
+    → Run text o g k vs → Stands text o k vs
+follow text o g _ _ (created k i) = stands-first text o g k i
+follow text o g _ _ (handled k l vs e r h) = stands-event text o k l vs e h (follow text o g k vs r)
+follow text o g _ _ (committed k l vs sent r h) = stands-commit text o k l vs sent h (follow text o g k vs r)
+follow text o g _ _ (stopped k l vs found r b m h) =
+  let f : _ = follow text o g k vs r in
+  let s : f.0.silent ≡ false = f.1.0 ∙ b in
+  elim (after-stop text o found k l f.0 b f.1 m h) [
+      inl i ↦ (boot f.0.disk, i, by-act f.0 stop (boot f.0.disk) s f.2 tt refl)
+    | inr j ↦ elim j [
+          inl i ↦ (boot (f.0.disk ++ [ f.0.mind.facts ]), i, by-act f.0 stop_late _ s f.2 tt refl)
+        | inr i ↦ (boot [ M.all_facts f.0.mind ], i, by-act f.0 stop_late_anew _ s f.2 tt refl) ] ]
+  where
+    by-act : (n : Node) (a : Act) (m : Node) → n.silent ≡ false → Sound vs n → Duty vs a
+        → act n a ≡ (cond n.silent n m, []) → Sound vs m
+    by-act n a m s w d e =
+      subst (λ c. Sound vs (cond c n m)) s
+        (subst (λ l. Sound l (cond n.silent n m)) (append-nil vs)
+          (subst (λ (x : Node × List S.Vote). Sound (vs ++ x.1) x.0) e (sound-act vs n a w d)))
+follow text o g _ _ (resumed k l vs from r c i) =
+  let f : _ = follow text o g k vs r in
+  let a : Sound (vs ++ []) (act f.0 lost).0 = sound-act vs f.0 lost f.2 tt in
+  let b : Sound vs (act f.0 lost).0 = subst (λ z. Sound z (act f.0 lost).0) (append-nil vs) a in
+  ( opened (from_root from), i
+  , subst (λ z. Sound z (opened (from_root from))) (append-nil vs) (sound-act vs (act f.0 lost).0 (resume from) b c) )
+
+pub no-vote-against-itself : {D : Type 0} (text : D → List ℕ) (o : List ℕ) (g : Block) (k : Keeper D)
+      (vs : List S.Vote) → Run text o g k vs → Never vs
+no-vote-against-itself text o g k vs r = stands-never text o k vs (follow text o g k vs r)

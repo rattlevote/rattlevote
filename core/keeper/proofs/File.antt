@@ -1,0 +1,251 @@
+-- The records of a file, one more at a time, and what each step of the program does to them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, List, [], cond, drop, false, inl, inr, length, take, true, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from Rattle.keeper.crate.proofs.Bytes use cut-both, length-two, same-some
+from Rattle.keeper.specs use
+    AllFit, Commits, History, Holds, Is, NoRecord, Reads, RecordsFit, Reopened, Wrote, WroteAnew, WroteMore,
+    event, facts, facts_bytes, file, grown, header, last, mind, next, record_bytes, records, seed, stream,
+    votes
+from Rattle.keeper.types use Keeper
+from Rattle.voter.specs use vote, voter
+from Rattle.voter.types use Event, Fact, Vote, Voter
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from votor_proofs.Keeper use joined-snoc
+from votor_proofs.Memory use learn-app
+from votor_proofs.Node use Act, Node, act, any, commit, commit_anew, joined, on_commit, on_event, opened, saved, wake
+from votor_proofs.Theorem use step
+use votor.Spec as S
+use votor_proofs.Mirror as M
+
+pub stream-snoc : (c : ℕ) (rs : List (List Fact)) (r : List Fact)
+    → stream c (rs ++ [ r ]) ≡ stream c rs ++ record_bytes (last c rs) r
+stream-snoc c [] r = append-nil (record_bytes c r)
+stream-snoc c (x ∷ rs) r =
+  ap (λ l. record_bytes c x ++ l) (stream-snoc (next c x) rs r)
+    ∙ sym (append_assoc (record_bytes c x) (stream (next c x) rs) (record_bytes (last (next c x) rs) r))
+
+pub last-snoc : (c : ℕ) (rs : List (List Fact)) (r : List Fact) → last c (rs ++ [ r ]) ≡ next (last c rs) r
+last-snoc c [] r = refl
+last-snoc c (x ∷ rs) r = last-snoc (next c x) rs r
+
+pub records-fit-snoc : (rs : List (List Fact)) (r : List Fact) → RecordsFit rs
+    → length (facts_bytes r) < 2 ^ 32 → AllFit r → RecordsFit (rs ++ [ r ])
+records-fit-snoc [] r a b c = ((b, c), tt)
+records-fit-snoc (x ∷ rs) r a b c = (a.0, records-fit-snoc rs r a.1 b c)
+
+pub records-snoc : (rs : List (List Fact)) (r : List Fact) → records (rs ++ [ r ]) ≡ records rs ++ [ facts r ]
+records-snoc [] r = refl
+records-snoc (x ∷ rs) r = ap (λ l. facts x ∷ l) (records-snoc rs r)
+
+pub file-snoc : (o : List ℕ) (rs : List (List Fact)) (r : List Fact)
+    → file o (rs ++ [ r ]) ≡ file o rs ++ record_bytes (last (seed o) rs) r
+file-snoc o rs r =
+  ap (λ l. header o ++ l) (stream-snoc (seed o) rs r)
+    ∙ sym (append_assoc (header o) (stream (seed o) rs) (record_bytes (last (seed o) rs) r))
+
+pub wake-snoc : (d : List (List M.Fact)) (r : List M.Fact) → wake (d ++ [ r ]) ≡ M.learn_all r (wake d)
+wake-snoc d r = ap (λ l. M.learn_all l M.none_yet) (joined-snoc d r) ∙ learn-app (joined d) r M.none_yet
+
+-- What `history` has read so far.
+abbrev pub SoFar : List ℕ → List ℕ → List ℕ → ℕ → Voter → Type 0
+SoFar o bytes rest chain v =
+  (rs : List (List Fact)) × RecordsFit rs × (bytes ≡ file o rs ++ rest) × (chain ≡ last (seed o) rs)
+    × (mind v ≡ wake (records rs))
+
+pub history-starts : (o bytes : List ℕ) (chain : ℕ) (v : Voter)
+    → take 48 bytes ≡ header o → chain ≡ seed o → mind v ≡ M.none_yet → SoFar o bytes (drop 48 bytes) chain v
+history-starts o bytes chain v a b c =
+  ( [], tt
+  , sym (cut-both 48 bytes) ∙ ap (λ l. l ++ drop 48 bytes) (a ∙ sym (append-nil (header o)))
+  , b, c )
+
+pub history-reads : (o bytes rest after : List ℕ) (chain sum : ℕ) (v w : Voter) (r : List Fact)
+    → SoFar o bytes rest chain v → Reads chain rest r sum after → mind w ≡ M.learn_all (facts r) (mind v)
+    → SoFar o bytes after sum w
+history-reads o bytes rest after chain sum v w r i h e =
+  let rs : List (List Fact) = i.0 in
+  let c : chain ≡ last (seed o) rs = i.3 in
+  ( rs ++ [ r ]
+  , records-fit-snoc rs r i.1 h.2 h.3
+  , i.2 ∙ ap (λ l. file o rs ++ l) (h.0 ∙ ap (λ n. record_bytes n r ++ after) c)
+      ∙ sym (append_assoc (file o rs) (record_bytes (last (seed o) rs) r) after)
+      ∙ ap (λ l. l ++ after) (sym (file-snoc o rs r))
+  , h.1 ∙ ap (λ n. next n r) c ∙ sym (last-snoc (seed o) rs r)
+  , e ∙ ap (M.learn_all (facts r)) i.4 ∙ sym (wake-snoc (records rs) (facts r))
+      ∙ ap wake (sym (records-snoc rs r)) )
+
+pub take-all : (a b : List ℕ) (n : ℕ) → n ≡ length a → take n (a ++ b) ≡ a × drop n (a ++ b) ≡ b
+take-all [] b zero e = (refl, refl)
+take-all [] b (suc n) e = absurd omega
+take-all (x ∷ l) b zero e = absurd omega
+take-all (x ∷ l) b (suc n) e =
+  let r : (take n (l ++ b) ≡ l) × (drop n (l ++ b) ≡ b) = take-all l b n omega in
+  (ap (λ t. x ∷ t) r.0, r.1)
+
+over : {a b : ℕ} (c : ℕ) → a + c ≡ b + c → a ≡ b
+over c e = omega (e)
+
+pub rest-short : (o bytes rest : List ℕ) (chain : ℕ) (v : Voter) → SoFar o bytes rest chain v
+    → length rest ≤ length bytes
+rest-short o bytes rest chain v i = omega (ap length i.2 ∙ length-two (file o i.0) rest)
+
+pub history-ends : (o bytes rest : List ℕ) (chain used : ℕ) (v : Voter)
+    → SoFar o bytes rest chain v → NoRecord chain rest → used + length rest ≡ length bytes
+    → History o bytes v chain used
+history-ends o bytes rest chain used v i n e =
+  let f : List ℕ = file o i.0 in
+  let t : (take used (f ++ rest) ≡ f) × (drop used (f ++ rest) ≡ rest) = take-all f rest used (over (length rest) (e ∙ ap length i.2 ∙ length-two f rest)) in
+  ( i.0, i.1, ap (take used) i.2 ∙ t.0
+  , subst (NoRecord (last (seed o) i.0)) (sym (ap (drop used) i.2 ∙ t.1)) (subst (λ c. NoRecord c rest) i.3 n)
+  , i.3, i.4 )
+
+pub votes-two : (xs ys : List Vote) → votes (xs ++ ys) ≡ votes xs ++ votes ys
+votes-two [] ys = refl
+votes-two (x ∷ xs) ys = ap (λ l. vote x ∷ l) (votes-two xs ys)
+
+pub facts-any : (fs : List Fact) → any (facts fs) ≡ any fs
+facts-any [] = refl
+facts-any (x ∷ fs) = refl
+
+pub votes-any : (vs : List Vote) → any (votes vs) ≡ any vs
+votes-any [] = refl
+votes-any (x ∷ vs) = refl
+
+-- One event.
+pub handled : {D : Type 0} (text : D → List ℕ) (o : List ℕ) (k : Keeper D) (v : Voter) (out w : List Vote)
+      (e : Event) (n : Node)
+    → k.broken ≡ false
+    → voter v out ≡ M.react (event e) (voter k.voter []) → w ≡ k.waiting ++ out
+    → Is text o k n
+    → Is text o (record k { voter = v; waiting = w }) (act n (Act.event (event e))).0
+handled text o k v out w e n b h q i =
+  let s : n.silent ≡ false = i.0 ∙ b in
+  let t : _ = i.2 b in
+  let r : (step n.mind (event e)).0 ≡ voter v out =
+    ap (λ (m : M.Voter). M.react (event e) (record m { out = [] })) t.0 ∙ sym h in
+  subst (λ x. Is text o (record k { voter = v; waiting = w }) (cond x n (on_event (event e) n))) (sym s)
+    ( i.0, i.1, λ _.
+      ( ap (λ (m : M.Voter). record m { out = [] }) r
+      , ap (λ l. l ++ (step n.mind (event e)).1) t.1
+          ∙ ap (λ (m : M.Voter). votes k.waiting ++ m.out) r ∙ sym (votes-two k.waiting out)
+          ∙ ap votes (sym q)
+      , t.2 ))
+
+-- A record was added.
+pub wrote-more : {D : Type 0} (text : D → List ℕ) (k l : Keeper D) (r : List Fact) (bytes : List ℕ)
+    → Wrote k l → facts r ≡ (mind k.voter).facts → any r ≡ true
+    → text l.disk ≡ text k.disk ++ bytes
+    → (bytes ≡ record_bytes k.chain r) × (l.chain ≡ next k.chain r) × (length (facts_bytes r) < 2 ^ 32) × AllFit r
+    → WroteMore text k l
+wrote-more text k l r bytes w f a t b = (w, λ o d h.
+  let rs : List (List Fact) = h.0 in
+  let y : any (mind k.voter).facts ≡ true = ap any (sym f) ∙ facts-any r ∙ a in
+  subst (Holds text o l) (ap (λ c. cond c (d ++ [ (mind k.voter).facts ]) d) (sym y))
+    ( rs ++ [ r ]
+    , records-fit-snoc rs r h.1 b.2 b.3
+    , records-snoc rs r ∙ ap (λ x. x ++ [ facts r ]) h.2 ∙ ap (λ x. d ++ [ x ]) f
+    , t ∙ ap (λ x. x ++ bytes) h.3
+        ∙ ap (λ x. file o rs ++ x) (b.0 ∙ ap (λ c. record_bytes c r) h.4) ∙ sym (file-snoc o rs r)
+    , b.1 ∙ ap (λ c. next c r) h.4 ∙ sym (last-snoc (seed o) rs r) ))
+
+-- There was nothing new.
+pub wrote-none : {D : Type 0} (text : D → List ℕ) (k l : Keeper D)
+    → Wrote k l → (mind k.voter).facts ≡ [] → l.disk ≡ k.disk → l.chain ≡ k.chain → WroteMore text k l
+wrote-none text k l w f t c = (w, λ o d h.
+  subst (λ x. Holds text o l (grown x d)) (sym f) (h.0, h.1, h.2, ap text t ∙ h.3, c ∙ h.4))
+
+pub wrote-anew : {D : Type 0} (text : D → List ℕ) (k l : Keeper D) (r : List Fact) (bytes more : List ℕ)
+      (first : ℕ)
+    → Wrote k l → facts r ≡ M.all_facts (mind k.voter)
+    → text l.disk ≡ bytes ++ more → bytes ≡ header k.owner → first ≡ seed k.owner
+    → (more ≡ record_bytes first r) × (l.chain ≡ next first r) × (length (facts_bytes r) < 2 ^ 32) × AllFit r
+    → WroteAnew text k l
+wrote-anew text k l r bytes more first w f t h s b =
+  ( w
+  , ( [ r ], ((b.2, b.3), tt), ap (λ x. [ x ]) f
+  , t ∙ ap (λ x. x ++ more) h
+      ∙ ap (λ x. header k.owner ++ x) (b.0 ∙ ap (λ c. record_bytes c r) s ∙ sym (append-nil (record_bytes (seed k.owner) r)))
+  , b.1 ∙ ap (λ c. next c r) s ) )
+
+pub nothing : {A : Type 0} (g : List A) → any g ≡ false → g ≡ []
+nothing [] h = refl
+nothing (h ∷ g) j = absurd grind_qf
+
+pub some-there : {A : Type 0} (g : List A) → 0 < length g → any g ≡ true
+some-there [] l = absurd omega
+some-there (x ∷ g) l = refl
+
+pub none-there : {A : Type 0} (g : List A) → length g ≡ 0 → g ≡ []
+none-there [] l = refl
+none-there (x ∷ g) l = absurd omega
+
+-- What a commit does, when the write went well.
+pub committed-more : {D : Type 0} (text : D → List ℕ) (o : List ℕ) (k l m : Keeper D) (n : Node)
+    → k.broken ≡ false → any k.waiting ≡ true → WroteMore text k l → m ≡ record l { waiting = [] }
+    → Is text o k n → Commits text o n m (votes l.waiting)
+committed-more text o k l m n b a w e i =
+  let s : n.silent ≡ false = i.0 ∙ b in
+  let t : _ = i.2 b in
+  let y : any n.waiting ≡ true = ap any t.1 ∙ votes-any k.waiting ∙ a in
+  let f : n.mind.facts ≡ (mind k.voter).facts = ap (λ (x : M.Voter). x.facts) t.0 in
+  let d : Holds text o l (grown n.mind.facts n.disk) =
+    subst (λ x. Holds text o l (grown x n.disk)) (sym f) (w.1 o n.disk t.2) in
+  ( commit, inl refl
+  , subst (Is text o m) (ap (λ c. cond c n (on_commit n)) (sym s))
+      (subst (Is text o m) (ap (λ c. cond c (go (any n.mind.facts)) n) (sym y))
+        (subst (λ x. Is text o x (go (any n.mind.facts))) (sym e) (both (any n.mind.facts) refl d t.0 s)))
+  , ap votes w.0.0 ∙ sym t.1 ∙ ap (λ c. cond c [] n.waiting) (sym s) )
+  where
+    go : Bool → Node
+    go c = cond c (record n { mind = saved n.mind; waiting = []; disk = n.disk ++ [ n.mind.facts ] })
+      (record n { waiting = [] })
+    both : (c : Bool) → any n.mind.facts ≡ c → Holds text o l (cond c (n.disk ++ [ n.mind.facts ]) n.disk)
+        → n.mind ≡ mind k.voter → n.silent ≡ false → Is text o (record l { waiting = [] }) (go c)
+    both true x d t s = (s ∙ sym b ∙ sym w.0.1, w.0.2 ∙ i.1, λ _. (ap saved t ∙ sym w.0.3, refl, d))
+    both false x d t s =
+      (s ∙ sym b ∙ sym w.0.1, w.0.2 ∙ i.1, λ _. (t ∙ none ∙ sym w.0.3, refl, d))
+      where
+        none : mind k.voter ≡ saved (mind k.voter)
+        none = ap (λ (g : List M.Fact). record (mind k.voter) { facts = g })
+          (nothing (mind k.voter).facts (ap any (ap (λ (x : M.Voter). x.facts) (sym t)) ∙ x))
+
+pub committed-anew : {D : Type 0} (text : D → List ℕ) (o : List ℕ) (k l m : Keeper D) (n : Node)
+    → k.broken ≡ false → WroteAnew text k l → m ≡ record l { waiting = [] }
+    → Is text o k n → Commits text o n m (votes l.waiting)
+committed-anew text o k l m n b w e i =
+  let s : n.silent ≡ false = i.0 ∙ b in
+  let t : _ = i.2 b in
+  let d : Holds text o l [ M.all_facts n.mind ] =
+    subst (λ x. Holds text o l [ M.all_facts x ]) (sym t.0) (subst (λ p. Holds text p l [ M.all_facts (mind k.voter) ]) i.1 w.1) in
+  ( commit_anew, inr refl
+  , subst (Is text o m) (ap (λ c. cond c n (opened n.mind)) (sym s))
+      (subst (λ x. Is text o x (opened n.mind)) (sym e)
+        (sym b ∙ sym w.0.1, w.0.2 ∙ i.1, λ _. (ap saved t.0 ∙ sym w.0.3, refl, d)))
+  , ap votes w.0.0 ∙ sym t.1 ∙ ap (λ c. cond c [] n.waiting) (sym s) )
+
+pub committed-none : {D : Type 0} (text : D → List ℕ) (o : List ℕ) (k m : Keeper D) (n : Node)
+    → k.broken ≡ false → k.waiting ≡ [] → m ≡ record k { waiting = [] }
+    → Is text o k n → Commits text o n m (votes k.waiting)
+committed-none text o k m n b a e i =
+  let s : n.silent ≡ false = i.0 ∙ b in
+  let t : _ = i.2 b in
+  let y : any n.waiting ≡ false = ap any (t.1 ∙ ap votes a) in
+  ( commit, inl refl
+  , subst (Is text o m) (ap (λ c. cond c n (on_commit n)) (sym s))
+      (subst (Is text o m) (ap (λ c. cond c (cond (any n.mind.facts)
+          (record n { mind = saved n.mind; waiting = []; disk = n.disk ++ [ n.mind.facts ] })
+          (record n { waiting = [] })) n) (sym y))
+        (subst (λ x. Is text o x n) (sym e) (i.0, i.1, λ _. (t.0, t.1 ∙ ap votes a, t.2))))
+  , sym t.1 ∙ ap (λ c. cond c [] n.waiting) (sym s) )
+
+pub reopened : {D : Type 0} (text : D → List ℕ) (o found : List ℕ) (k : Keeper D) (used : ℕ)
+    → History o found k.voter k.chain used → text k.disk ≡ take used found
+    → k.owner ≡ o → k.waiting ≡ [] → k.broken ≡ false
+    → Reopened text o found k
+reopened text o found k used h t a b c =
+  ( h.0, drop used found, h.1
+  , sym (cut-both used found) ∙ ap (λ x. x ++ drop used found) h.2
+  , h.3
+  , (sym c, a, λ _. (sym h.5, sym (ap votes b), (h.0, h.1, refl, t ∙ h.2, h.4))) )

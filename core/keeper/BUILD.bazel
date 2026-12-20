@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "keeper",
+    logic = "//logic",
+    visibility = ["//visibility:public"],
+    deps = ["//voter", "@rattle//library/std"],
+)

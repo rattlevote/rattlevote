@@ -4,12 +4,15 @@
 //! Plain Rust, with the standard library alone. Rattle compiles it as it is, and proves that it has no
 //! undefined behavior (`BUILD.bazel`).
 //!
-//! `voter` is also proved to send the votes of the specification, and never to panic: it is made from
-//! `voter/src/lib.rt`, where the proof is. The journal is only tested (`tests/`), and may panic.
+//! `voter` and `keeper` are also proved, and never panic: they are made from `voter/src/lib.rt` and
+//! `keeper/src/lib.rt`, where the proofs are. `voter` sends the votes of the specification. `keeper`
+//! lets none out before the disk said that it holds it, and reads the file back after a stop at any
+//! byte. `disk`, the file itself, and `guarded`, which joins the two, are only tested (`tests/`).
 
+pub mod disk;
 pub mod guarded;
-pub mod journal;
+pub mod keeper;
 pub mod voter;
 
-pub use guarded::Guarded;
+pub use guarded::{Guarded, Lost};
 pub use voter::{Block, Event, Vote, Voter};

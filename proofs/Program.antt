@@ -44,7 +44,8 @@ full-ready m s k p h le = go (has (same p) (at m k).ready) refl
           ≡ (is_ready s.now j x || eqb k j && same p x)
     old j x = has-snoc (λ (r : Ready). eqb r.slot j && same r.parent x) s.now.ready (ready_on k p)
     go : (t : Bool) → has (same p) (at m k).ready ≡ t
-        → Full (cond t m (write k (record (at m k) { ready = (at m k).ready ++ [ p ] }) m))
+        → Full (cond t m (record (write k (record (at m k) { ready = (at m k).ready ++ [ p ] }) m) {
+            facts = m.facts ++ [ M.ready_fact k p ] }))
           (record s { now = record (s.now) { ready = s.now.ready ++ [ ready_on k p ] } })
     go true e = full-by m m s _ h (record {
         root = c.root; out = c.out; chosen = c.chosen; voted = c.voted; skipped = c.skipped;
@@ -61,7 +62,7 @@ full-ready m s k p h le = go (has (same p) (at m k).ready) refl
           let b : p ≡ x = grind_qf only (f) in
           let g : has (same x) (at m j).ready ≡ true = rw (← a, ← b) e in grind_qf only (g, old j x, f)
         known j x false f = grind_qf only (c.ready j x, old j x, f)
-    go false e = full-by m (write k new m) s _ h (record {
+    go false e = full-by m (record (write k new m) { facts = m.facts ++ [ M.ready_fact k p ] }) s _ h (record {
         root = c.root; out = c.out;
         chosen = λ x. write-look (λ d. is d.chosen x.id) m k x.slot new le refl ∙ c.chosen x;
         voted = λ j. write-look cell_voted m k j new le refl ∙ c.voted j;

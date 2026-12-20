@@ -4,8 +4,7 @@ mod common;
 use common::*;
 use std::fs;
 use std::path::PathBuf;
-use votor_core::Guarded;
-use votor_core::journal::Lost;
+use votor_core::{Guarded, Lost};
 use votor_core::voter::*;
 
 const ME: Id = [7; 32];
@@ -58,7 +57,9 @@ fn power_cuts_at_any_byte() {
     println!("{runs} runs, {cuts} power cuts ({torn} within a record), {votes} votes sent");
 }
 
-/// After a plain restart, the votes are those of the specification, whose restart reads the disk.
+/// After a plain restart, the votes are those of the specification, whose restart reads the disk. With
+/// one difference: the specification writes the disk when a vote is cast, and the journal also when old
+/// votes are sent again and something new was learned. So it can know more after a restart, never less.
 #[test]
 fn restarts_as_the_specification_says() {
     let path = fresh("restarts");
@@ -70,6 +71,9 @@ fn restarts_as_the_specification_says() {
         for _ in 0..40 {
             let e = event(&mut rng, model.now.root);
             let want = model.step(e);
+            if !want.is_empty() {
+                model.disk = model.now.clone();
+            }
             node.handle(e);
             assert_eq!(sorted(node.commit().unwrap()), sorted(want), "seed {seed}, {e:?}");
             if rng.below(8) == 0 {

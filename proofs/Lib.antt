@@ -13,3 +13,6 @@ pub mod Same
 pub mod Program
 pub mod Follow
 pub mod Theorem
+pub mod Memory
+pub mod Node
+pub mod Keeper

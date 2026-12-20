@@ -4,7 +4,7 @@
 
 A Solana voting core built to never vote against itself.
 
-Rattlevote covers the decisions of Votor, the voting part of Solana's Alpenglow consensus: an event goes in, votes come out. Its rules are written in [AnTT](https://github.com/anthropics/rattle), the proof language of the Rattle project, and proved never to contradict themselves, even when the power fails. A program proved to follow those rules keeps its votes in a crash-safe journal.
+Rattlevote covers the decisions of Votor, the voting part of Solana's Alpenglow consensus: an event goes in, votes come out. Its rules are written in [AnTT](https://github.com/anthropics/rattle), the proof language of the Rattle project, and proved never to contradict themselves, even when the power fails. A program proved to follow those rules keeps its votes in a journal, and is proved never to send two votes that contradict each other, through stops at any byte of a write.
 
 **This is research code. It is not a validator, it has not been audited, and it must not run on mainnet.**
 
@@ -18,7 +18,7 @@ For any sequence of events and restarts:
 
 The same three promises hold through crashes, power cuts and lost records, as long as:
 
-- each record is written whole or not at all;
+- each record is written whole or not at all (for the program, this one is proved from weaker assumptions, below);
 - the disk tells the truth when it reports a sync;
 - a synced record stays readable, or is known to be lost;
 - an operator who restarts a validator without its record picks a slot later than every slot it voted in.
@@ -30,23 +30,38 @@ The statements are in [`specs/Guard.antt`](specs/Guard.antt) and [`specs/Crash.a
 What that statement leaves out:
 
 - Events about slots that are settled, or 100,000 slots or more past the root, are ignored. The comparison is with the specification given the other events. To ignore an event is always safe.
-- [`core/src/voter.rs`](core/src/voter.rs), which cargo compiles, is made from the proved file by [`core/voter/to_rust.py`](core/voter/to_rust.py), which removes the contracts. That script and `rustc` are not part of the proof.
-- The journal and the restart from it, see below.
+- [`core/src/voter.rs`](core/src/voter.rs) and [`core/src/keeper.rs`](core/src/keeper.rs), which cargo compiles, are made from the proved files by [`core/voter/to_rust.py`](core/voter/to_rust.py), which removes the contracts. That script and `rustc` are not part of the proof.
+
+**The journal keeps the promises.** The program that writes the file, waits for the disk, and reads the file back is in [`core/keeper/src/lib.rt`](core/keeper/src/lib.rt). What is proved of it:
+
+- No vote comes out before the disk said that it holds the record of it (`commit`).
+- Reading the file gives back the memory that was written, byte for byte (`history`, `open`). If the program stopped in the middle of a write, at any byte, the unfinished record is dropped and nothing else. This does not count on the checksum.
+- So, for any sequence of events, commits, stops, restarts and lost files, the votes that came out never break the three promises (`no-vote-against-itself`, in [`core/keeper/proofs/Run.antt`](core/keeper/proofs/Run.antt)).
+
+What it takes for granted, and no program can prove:
+
+- The disk does what `trait Disk` says: once it answers yes, the file is what was asked for, and stays readable.
+- A stop leaves all that was confirmed, then a beginning of the record that was being added. A disk that leaves other bytes there is only caught by the checksum, which is very likely but not proved.
+- A file that replaces the old one does so at once.
+- Whoever restarts a validator without its file picks a slot later than every slot it voted in.
+
+What it does not say: that a good file is always accepted. A refusal means silence, which is safe. The tests cover it.
 
 ## What is tested, not proved
 
-**The journal, and the restart of the program from it, are not proved to match the rules.** Rattle compiles the whole of [`core/`](core) and proves that it is memory safe: no undefined behavior, for any input. All of this relies on the parts that [Rattle asks you to trust](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md), and on a prebuilt compiler whose hash several people reproduced, but which we have not built ourselves yet.
+**The few lines that call the operating system** ([`core/src/disk.rs`](core/src/disk.rs) and [`core/src/guarded.rs`](core/src/guarded.rs)): that they do what `trait Disk` asks for. Rattle compiles the whole of [`core/`](core) and proves that it is memory safe: no undefined behavior, for any input. All of this relies on the parts that [Rattle asks you to trust](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md), and on a prebuilt compiler whose hash several people reproduced, but which we have not built ourselves yet.
 
 | Test | Result |
 |---|---|
-| Against the real `agave-votor` 4.3.2 | 16,800 random scenarios with the proved program, 0 differences (and 134,400 with the version before it) |
-| Faults planted on purpose | 10 in the program, all refused by the proof |
+| Against the real `agave-votor` 4.3.2 | 12,800 random scenarios with the proved program, 0 differences (and 151,200 with the versions before it) |
+| Faults planted on purpose | 16 in the proved program, 8 of them in the journal's side, all refused by the proof |
 | Against a transcription of the specification | 100,000 random scenarios, 0 differences |
 | Simulated power cuts | About 770, no contradictory vote |
 
 Known limits:
 
 - The power cuts are simulated. No machine was unplugged.
+- After a restart, the program can know a little more than the rules ask for: it also writes the file when old votes are sent again and something new was learned. Never less.
 - If the disk spoils the very last record after a good sync, the program takes it for a power cut and can forget that vote.
 - Waiting for the disk has a price: about 0.3 ms per vote on a Linux server, against about 0.09 ms for Agave, which chooses not to wait.
 
@@ -77,10 +92,10 @@ The program, with Rattle, on x86-64 Linux with `rattle` beside this repository a
 cd core && bazel run //tests/common:check -- 20000 100
 ```
 
-The proof that the voter follows its rules, on the same machine:
+The proofs of the voter and of its journal, on the same machine:
 
 ```bash
-cd core && bazel build //voter:voter && python3 voter/to_rust.py --check
+cd core && bazel build //voter:voter //keeper:keeper && python3 voter/to_rust.py --check
 ```
 
 The comparison with Agave is explained in [`compare/README.md`](compare/README.md).
@@ -94,6 +109,7 @@ The comparison with Agave is explained in [`compare/README.md`](compare/README.m
 | [`proofs/`](proofs) | The proofs, in AnTT |
 | [`core/`](core) | The voter and its journal, in Rust, with no dependencies |
 | [`core/voter/`](core/voter) | The voter with its contracts, and the proof that it follows the rules |
+| [`core/keeper/`](core/keeper) | The journal with its contracts, and the proof that votes wait for the disk |
 | [`compare/`](compare) | The comparison with Agave: method, results, timings |
 
 ## License and credits

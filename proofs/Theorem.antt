@@ -38,14 +38,14 @@ listened m (e ∷ es) = cond (heard e m) (e ∷ listened (step m e).0 es) (liste
 
 -- The program before its first event: `Voter::blank`, then two facts learned.
 abbrev pub empty : Block → Voter
-empty g = record { root = g.slot; cells = []; pending = []; out = [] }
+empty g = record { root = g.slot; cells = []; pending = []; out = []; facts = [] }
 
 abbrev pub start : Block → Voter
 start g = record (M.learn_certified g (cast (notarize g) (empty g))) { out = [] }
 
 -- The same start --------------------------------------------------------------------------------------
 
-abbrev nothing : Block → State
+abbrev pub nothing : Block → State
 nothing g =
   let h : History = record { root = g.slot; cast = []; certified = []; ready = [] } in
   record { now = h; disk = h; pending = []; shreds = []; out = [] }
@@ -57,7 +57,7 @@ both-blank false = refl
 b-at : (g : Block) (k : ℕ) → at (empty g) k ≡ blank
 b-at g k = both-blank _
 
-from-empty : (g : Block) → Full (empty g) (nothing g)
+pub from-empty : (g : Block) → Full (empty g) (nothing g)
 from-empty g = record {
   core = record {
     root = refl; out = refl;
@@ -74,7 +74,7 @@ from-empty g = record {
   waiting = refl; mine = tt; theirs = tt }
 
 -- Full says nothing of the disk, and stays true when the votes of the last event are put away.
-put-away : (m : Voter) (s : State) (d : History)
+pub put-away : (m : Voter) (s : State) (d : History)
     → Full m s → Full (record m { out = [] }) (record s { disk = d; out = [] })
 put-away m s d h = record {
   core = record {
@@ -84,7 +84,7 @@ put-away m s d h = record {
     ready = h.core.ready; shred = h.core.shred };
   waiting = h.waiting; mine = h.mine; theirs = h.theirs }
 
-same-start : (g : Block) → Full (start g) (S.start g)
+pub same-start : (g : Block) → Full (start g) (S.start g)
 same-start g =
   let a : Full (cast (notarize g) (empty g)) (S.cast_vote (notarize g) (nothing g)) =
     full-cast (empty g) (nothing g) (notarize g) (from-empty g) (le_refl g.slot)
@@ -95,7 +95,7 @@ same-start g =
 -- One event -------------------------------------------------------------------------------------------
 
 -- Both know the same, whatever they last sent.
-abbrev Knows : Voter → State → Type 0
+abbrev pub Knows : Voter → State → Type 0
 Knows m s = Full (record m { out = [] }) (record s { out = [] })
 
 quiet-mirror : (c : Bool) (m : Voter) (l : List Vote)
@@ -121,7 +121,7 @@ heard-out (standstill k) m = refl
 heard-out (rooted r) m = refl
 heard-out restart m = refl
 
-abbrev Alike-step : Event → Voter → State → Type 0
+abbrev pub Alike-step : Event → Voter → State → Type 0
 Alike-step e m s =
   Knows (step m e).0 (S.step s e).0 × SameVotes (step m e).1 (S.step s e).1
     × (is_standstill e ≡ false → (step m e).1 ≡ (S.step s e).1)
@@ -133,7 +133,7 @@ most-steps e m s h c n =
     full-react e (record m { out = [] }) (record s { out = [] }) h (heard-out e m ∙ c) n in
   (put-away _ _ _ f, (λ v. ap (has (is_vote v)) f.core.out), λ o. f.core.out)
 
-one-step : (e : Event) (m : Voter) (s : State) → Knows m s → heard e m ≡ true → Alike-step e m s
+pub one-step : (e : Event) (m : Voter) (s : State) → Knows m s → heard e m ≡ true → Alike-step e m s
 one-step (standstill k) m s h c =
   (subst (λ x. Full x (record (S.step s (standstill k)).0 { out = [] })) (sym (quiet-mirror _ _ _))
       (subst (λ y. Full (record m { out = [] }) y) (sym (quiet-spec _ _ _)) h),
@@ -152,7 +152,7 @@ one-step restart m s h c = absurd grind_qf
 
 -- All of them -----------------------------------------------------------------------------------------
 
-unheard-step : (e : Event) (m : Voter)
+pub unheard-step : (e : Event) (m : Voter)
     → heard e m ≡ false → ((step m e).0 ≡ record m { out = [] }) × ((step m e).1 ≡ [])
 unheard-step e m c =
   let u : _ ≡ _ = unheard e (record m { out = [] }) (heard-out e m ∙ c) in (u, ap (λ t. t.out) u)
@@ -215,7 +215,7 @@ follows-in-order g es n = exact-from es (start g) (S.start g) (same-start g) n
 
 -- So what was proved of the rules is true of the program's mirror -----------------------------------------
 
-back : (l k : List Vote) → SameVotes l k → Subset l k
+pub back : (l k : List Vote) → SameVotes l k → Subset l k
 back l k h v m =
   let t : has (is_vote v) k ≡ true = sym (h v) ∙ has-true (is_vote v) l v m (is_vote-self v) in
   let w : (x : Vote) × Mem x k × (is_vote v x ≡ true) = has-witness (is_vote v) k t in

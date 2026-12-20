@@ -3,7 +3,10 @@
 //! See compare/README.md.
 
 use super::*;
+use std::io::Write;
 use std::time::Duration as Span;
+use votor_core::disk::FileDisk;
+use votor_core::keeper::{Disk, Keeper};
 use votor_core::voter as my;
 
 struct Rng(u64);
@@ -250,6 +253,31 @@ fn median(mut t: Vec<Span>) -> f64 {
     t[t.len() / 2].as_secs_f64() * 1e6
 }
 
+/// Our file, with or without the sync.
+struct MaySync {
+    disk: FileDisk,
+    plain: std::fs::File,
+    sync: bool,
+}
+
+impl Disk for MaySync {
+    fn read(&mut self) -> Option<Vec<u8>> {
+        self.disk.read()
+    }
+    fn keep(&mut self, len: usize) -> bool {
+        self.disk.keep(len)
+    }
+    fn add(&mut self, bytes: &[u8]) -> bool {
+        if self.sync { self.disk.add(bytes) } else { self.plain.write_all(bytes).is_ok() }
+    }
+    fn replace(&mut self, bytes: &[u8]) -> bool {
+        self.disk.replace(bytes)
+    }
+    fn size(&self) -> u64 {
+        self.disk.size()
+    }
+}
+
 /// What it takes to save one more vote, with this many slots not final yet.
 #[test]
 #[ignore]
@@ -261,25 +289,30 @@ fn cost_of_saving_a_vote() {
         let store = FileVoteHistoryStorage::new(dir.path().to_path_buf());
         let mut agave = VoteHistory::new(key.pubkey(), 0);
         let path = dir.path().join(format!("ours-{slots}"));
-        let mut voter = my::Voter::start(mine(Block::default()));
+        let disk = MaySync {
+            disk: FileDisk::new(&path),
+            plain: std::fs::File::create(dir.path().join(format!("plain-{slots}"))).unwrap(),
+            sync: true,
+        };
+        let mut ours = Keeper::create(disk, [1; 32], mine(Block::default()));
         let block = |slot| Block { slot, block_id: Hash::new_unique() };
-        let mut fill = |b: Block, agave: &mut VoteHistory, voter: &mut my::Voter| {
-            let mut out = Vec::new();
+        let mut fill = |b: Block, agave: &mut VoteHistory, ours: &mut Keeper<MaySync>| {
             if b.slot == 1 || b.slot % 4 == 0 {
                 let p = Block { slot: b.slot - 1, block_id: Hash::default() };
                 agave.add_parent_ready(b.slot, p);
-                voter.handle(my::Event::ParentReady { slot: b.slot, parent: mine(p) }, &mut out);
+                ours.handle(my::Event::ParentReady { slot: b.slot, parent: mine(p) });
             }
             agave.add_vote(Vote::new_skip_vote(b.slot));
-            voter.recall(my::Fact::Voted(my::Vote::Skip(b.slot)));
+            ours.handle(my::Event::Timeout(b.slot));
         };
         for slot in 1..=slots {
-            fill(block(slot), &mut agave, &mut voter);
+            fill(block(slot), &mut agave, &mut ours);
         }
-        voter.take_facts();
-        let mut journal = votor_core::journal::Journal::create(&path, [1; 32], &voter).unwrap();
+        // The rest of the last window, so that a round is one vote.
+        ours.handle(my::Event::SafeToNotar(mine(block(slots))));
+        ours.commit().unwrap();
         let rounds = 60;
-        let size = journal.size();
+        let size = ours.disk.size();
         let mut theirs = 0;
         let mut t = [vec![], vec![], vec![], vec![]];
         // One way after the other, or the sync of one slows the next. Agave's history is the same
@@ -298,18 +331,19 @@ fn cost_of_saving_a_vote() {
             }
             theirs = std::fs::metadata(store.filename(&key.pubkey())).unwrap().len();
         }
+        // Ours with the decision. Each round is one vote more, and one fact in the journal.
         for (at, sync) in [(2, false), (3, true)] {
+            ours.disk.sync = sync;
             for _ in 0..rounds {
-                let fact = my::Fact::Voted(my::Vote::Notarize(mine(block(slots + 1))));
+                let event = my::Event::SafeToNotar(mine(block(slots)));
                 let now = Instant::now();
-                journal.append(&[fact]).unwrap();
-                if sync {
-                    journal.sync().unwrap();
-                }
+                ours.handle(event);
+                let votes = ours.commit().unwrap();
                 t[at].push(now.elapsed());
+                assert_eq!(votes.len(), 1);
             }
         }
-        let each = (journal.size() - size) / (2 * rounds);
+        let each = (ours.disk.size() - size) / rounds;
         let [a, b, c, d] = t.map(median);
         println!("| {slots} | {a:.1} us | {b:.1} us | {c:.1} us | {d:.1} us | {theirs} | {each} |");
     }

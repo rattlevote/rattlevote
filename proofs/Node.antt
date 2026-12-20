@@ -1,0 +1,102 @@
+-- The whole program, core/src/guarded.rs, on a machine that can fail: the voter, the votes that wait
+-- for the disk, and the records of the journal file.
+--
+-- What is assumed of the disk: a record whose sync succeeded stays readable or is known to be lost;
+-- one that was being written when the machine stopped is whole, or is dropped by the next reading;
+-- and the new file that takes the old one's place does so at once.
+
+from Prim.Native.Nat use zero, ℕ, ◌<◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, Mem, [], ◌++◌, ◌∷◌
+from votor.Spec use Block, Event, Vote, slot_of
+from votor_proofs.Mirror use Fact, Voter, all_facts, learn_all, none_yet
+from votor_proofs.Theorem use empty, start, step
+
+-- All the facts of the file, oldest first.
+abbrev pub joined : List (List Fact) → List Fact
+joined [] = []
+joined (r ∷ rs) = r ++ joined rs
+
+-- The program that has just read this file.
+abbrev pub wake : List (List Fact) → Voter
+wake rs = learn_all (joined rs) none_yet
+
+pub record Node : Type 0 where
+  pub mind : Voter
+  -- votes decided on, not sent yet
+  pub waiting : List Vote
+  -- the records that the disk is sure to hold
+  pub disk : List (List Fact)
+  -- there is no record to vote from
+  pub silent : Bool
+
+pub data Act : Type 0 where
+  event : Event → Act
+  -- `Guarded::commit`
+  commit : Act
+  -- the same, when the file is large: it is written anew
+  commit_anew : Act
+  -- the program or the machine stopped, and starts again from the disk
+  stop : Act
+  -- it stopped while a commit wrote, before any vote went out, and the disk holds the new record
+  stop_late : Act
+  -- the same, and the disk holds the new file
+  stop_late_anew : Act
+  -- the file is gone, or can't be read
+  lost : Act
+  -- whoever runs the validator lets it vote again, from this slot on
+  resume : ℕ → Act
+
+abbrev pub any : {A : Type 0} → List A → Bool
+any [] = false
+any (x ∷ xs) = true
+
+abbrev pub saved : Voter → Voter
+saved m = record m { out = []; facts = [] }
+
+abbrev pub boot : List (List Fact) → Node
+boot d = record { mind = wake d; waiting = []; disk = d; silent = false }
+
+abbrev pub opened : Voter → Node
+opened m = record { mind = saved m; waiting = []; disk = [ all_facts m ]; silent = false }
+
+abbrev pub on_event : Event → Node → Node
+on_event e n = record n {
+  mind = record (step n.mind e).0 { out = [] }; waiting = n.waiting ++ (step n.mind e).1 }
+
+-- Nothing is written when there is no vote to send, or nothing new to remember.
+abbrev pub on_commit : Node → Node
+on_commit n = cond (any n.waiting)
+  (cond (any n.mind.facts)
+    (record n { mind = saved n.mind; waiting = []; disk = n.disk ++ [ n.mind.facts ] })
+    (record n { waiting = [] }))
+  n
+
+abbrev pub act : Node → Act → Node × List Vote
+act n (event e) = (cond n.silent n (on_event e n), [])
+act n commit = (cond n.silent n (on_commit n), cond n.silent [] n.waiting)
+act n commit_anew = (cond n.silent n (opened n.mind), cond n.silent [] n.waiting)
+act n stop = (cond n.silent n (boot n.disk), [])
+act n stop_late = (cond n.silent n (boot (n.disk ++ [ n.mind.facts ])), [])
+act n stop_late_anew = (cond n.silent n (boot [ all_facts n.mind ]), [])
+act n lost = (record n { silent = true }, [])
+act n (resume k) = (cond n.silent (opened (empty (record { slot = k; id = 0 }))) n, [])
+
+-- All the votes that go out to the network.
+abbrev pub said : Node → List Act → List Vote
+said n [] = []
+said n (a ∷ xs) = (act n a).1 ++ said (act n a).0 xs
+
+-- The one duty of whoever resumes a validator that lost its record: to name a slot later than every
+-- slot it ever sent a vote in. `before` is what was sent so far.
+abbrev pub Duty : List Vote → Act → Type 0
+Duty before (resume k) = (v : Vote) → Mem v before → slot_of v < k
+Duty before _ = Unit
+
+abbrev pub Careful : List Vote → Node → List Act → Type 0
+Careful before n [] = Unit
+Careful before n (a ∷ xs) = Duty before a × Careful (before ++ (act n a).1) (act n a).0 xs
+
+-- `Guarded::create`
+abbrev pub first : Block → Node
+first g = opened (start g)

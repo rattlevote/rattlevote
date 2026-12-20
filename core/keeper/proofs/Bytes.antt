@@ -1,0 +1,336 @@
+-- Bytes are read back as what was written, and as nothing else.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use List, Ok, Result, [], length, take, drop, ◌++◌, ◌∷◌, ◌≡◌
+from Rattle.keeper.specs use
+    AllFit, BlockFits, Fits, NoRecord, Reads, block_bytes, body, fact_bytes, facts_bytes, le, mix, next,
+    record_bytes, sum
+from Rattle.voter.types use
+    Block, Certified, Fact, Finalize, NotarFallback, Notarize, Ready, Rooted, Skip, SkipFallback, Vote, Voted
+from std.List use append-nil, append_assoc
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+pub head-eq : {x y : ℕ} {xs ys : List ℕ} → x ∷ xs ≡ y ∷ ys → x ≡ y
+head-eq e = grind (e)
+
+pub tail-eq : {x y : ℕ} {xs ys : List ℕ} → x ∷ xs ≡ y ∷ ys → xs ≡ ys
+tail-eq e = grind (e)
+
+pub le-length : (k n : ℕ) → length (le k n) ≡ k
+le-length zero n = refl
+le-length (suc k) n = ap suc (le-length k (n / 256))
+
+pub le-step : (k low high : ℕ) → low < 256 → le (suc k) (low + 256 * high) ≡ low ∷ le k high
+le-step k low high l =
+  let a : (low + 256 * high) % 256 ≡ low = omega in
+  let b : (low + 256 * high) / 256 ≡ high = omega in
+  ap (λ x. x ∷ le k ((low + 256 * high) / 256)) a ∙ ap (λ x. low ∷ le k x) b
+
+pub pow-step : (k : ℕ) → 256 ^ (suc k) ≡ 256 * 256 ^ k
+pow-step k = omega
+
+pub le-read : (k m n : ℕ) (x y : List ℕ) → m < 256 ^ k → n < 256 ^ k
+    → le k m ++ x ≡ le k n ++ y → (m ≡ n) × (x ≡ y)
+le-read zero m n x y a b e = (omega, e)
+le-read (suc k) m n x y a b e =
+  let p : 256 ^ (suc k) ≡ 256 * 256 ^ k = pow-step k in
+  let h : m % 256 ≡ n % 256 = head-eq e in
+  let r : (m / 256 ≡ n / 256) × (x ≡ y) =
+    le-read k (m / 256) (n / 256) x y (omega (a, p)) (omega (b, p)) (tail-eq e) in
+  (omega (h, r.0), r.1)
+
+-- Two beginnings of the same length.
+pub same-front : (a b x y : List ℕ) → length a ≡ length b → a ++ x ≡ b ++ y → (a ≡ b) × (x ≡ y)
+same-front [] [] x y l e = (refl, e)
+same-front [] (b ∷ l2) x y l e = absurd omega
+same-front (a ∷ l1) [] x y l e = absurd omega
+same-front (a ∷ l1) (b ∷ l2) x y l e =
+  let r : (l1 ≡ l2) × (x ≡ y) = same-front l1 l2 x y omega (tail-eq e) in
+  (ap (λ h. h ∷ l1) (head-eq e) ∙ ap (λ t. b ∷ t) r.0, r.1)
+
+pub length-two : (a b : List ℕ) → length (a ++ b) ≡ length a + length b
+length-two [] b = omega
+length-two (x ∷ l1) b = omega (length-two l1 b)
+
+pub block-length : (b : Block) → length b.id ≡ 32 → length (block_bytes b) ≡ 40
+block-length b l = length-two (le 8 b.slot) b.id ∙ ap (λ n. 8 + n) l
+
+pub block-read : (b c : Block) (x y : List ℕ) → BlockFits b → BlockFits c
+    → block_bytes b ++ x ≡ block_bytes c ++ y → (b ≡ c) × (x ≡ y)
+block-read b c x y f g e =
+  let s : (b.slot ≡ c.slot) × (b.id ++ x ≡ c.id ++ y) =
+    le-read 8 b.slot c.slot (b.id ++ x) (c.id ++ y) f.0 g.0
+      (sym (append_assoc (le 8 b.slot) b.id x) ∙ e ∙ append_assoc (le 8 c.slot) c.id y) in
+  let i : (b.id ≡ c.id) × (x ≡ y) = same-front b.id c.id x y (f.1 ∙ sym g.1) s.1 in
+  (ap (λ k. record { slot = k; id = b.id }) s.0 ∙ ap (λ j. record { slot = c.slot; id = j }) i.0, i.1)
+
+-- A fact is a tag and what the tag says will follow --------------------------------------------------------
+
+abbrev none_block : Block
+none_block = record { slot = 0; id = [] }
+
+abbrev tag : Fact → ℕ
+tag (Voted (Skip s)) = 1
+tag (Voted (Finalize s)) = 2
+tag (Voted (SkipFallback s)) = 3
+tag (Rooted s) = 4
+tag (Voted (Notarize b)) = 5
+tag (Voted (NotarFallback b)) = 6
+tag (Certified b) = 7
+tag (Ready s b) = 8
+
+abbrev place : Fact → ℕ
+place (Voted (Skip s)) = s
+place (Voted (Finalize s)) = s
+place (Voted (SkipFallback s)) = s
+place (Rooted s) = s
+place (Voted (Notarize b)) = 0
+place (Voted (NotarFallback b)) = 0
+place (Certified b) = 0
+place (Ready s b) = s
+
+abbrev about : Fact → Block
+about (Voted (Skip s)) = none_block
+about (Voted (Finalize s)) = none_block
+about (Voted (SkipFallback s)) = none_block
+about (Rooted s) = none_block
+about (Voted (Notarize b)) = b
+about (Voted (NotarFallback b)) = b
+about (Certified b) = b
+about (Ready s b) = b
+
+abbrev back : ℕ → ℕ → Block → Fact
+back (suc zero) s b = Voted (Skip s)
+back (suc (suc zero)) s b = Voted (Finalize s)
+back (suc (suc (suc zero))) s b = Voted (SkipFallback s)
+back (suc (suc (suc (suc zero)))) s b = Rooted s
+back (suc (suc (suc (suc (suc zero))))) s b = Voted (Notarize b)
+back (suc (suc (suc (suc (suc (suc zero)))))) s b = Voted (NotarFallback b)
+back (suc (suc (suc (suc (suc (suc (suc zero))))))) s b = Certified b
+back _ s b = Ready s b
+
+data Kind : Type 0 where
+  only_slot : Kind
+  only_block : Kind
+  both : Kind
+
+abbrev kind : ℕ → Kind
+kind (suc zero) = only_slot
+kind (suc (suc zero)) = only_slot
+kind (suc (suc (suc zero))) = only_slot
+kind (suc (suc (suc (suc zero)))) = only_slot
+kind (suc (suc (suc (suc (suc zero))))) = only_block
+kind (suc (suc (suc (suc (suc (suc zero)))))) = only_block
+kind (suc (suc (suc (suc (suc (suc (suc zero))))))) = only_block
+kind _ = both
+
+abbrev content : Kind → ℕ → Block → List ℕ
+content only_slot s b = le 8 s
+content only_block s b = block_bytes b
+content both s b = le 8 s ++ block_bytes b
+
+abbrev Right : Kind → ℕ → Block → Type 0
+Right only_slot s b = (s < 2 ^ 64) × (b ≡ none_block)
+Right only_block s b = (s ≡ 0) × BlockFits b
+Right both s b = (s < 2 ^ 64) × BlockFits b
+
+shape : (f : Fact) → fact_bytes f ≡ tag f ∷ content (kind (tag f)) (place f) (about f)
+shape (Voted (Skip s)) = refl
+shape (Voted (Finalize s)) = refl
+shape (Voted (SkipFallback s)) = refl
+shape (Rooted s) = refl
+shape (Voted (Notarize b)) = refl
+shape (Voted (NotarFallback b)) = refl
+shape (Certified b) = refl
+shape (Ready s b) = refl
+
+whole : (f : Fact) → back (tag f) (place f) (about f) ≡ f
+whole (Voted (Skip s)) = refl
+whole (Voted (Finalize s)) = refl
+whole (Voted (SkipFallback s)) = refl
+whole (Rooted s) = refl
+whole (Voted (Notarize b)) = refl
+whole (Voted (NotarFallback b)) = refl
+whole (Certified b) = refl
+whole (Ready s b) = refl
+
+right : (f : Fact) → Fits f → Right (kind (tag f)) (place f) (about f)
+right (Voted (Skip s)) h = (h, refl)
+right (Voted (Finalize s)) h = (h, refl)
+right (Voted (SkipFallback s)) h = (h, refl)
+right (Rooted s) h = (h, refl)
+right (Voted (Notarize b)) h = (refl, h)
+right (Voted (NotarFallback b)) h = (refl, h)
+right (Certified b) h = (refl, h)
+right (Ready s b) h = h
+
+content-read : (k : Kind) (s r : ℕ) (b c : Block) (x y : List ℕ) → Right k s b → Right k r c
+    → content k s b ++ x ≡ content k r c ++ y → (s ≡ r) × (b ≡ c) × (x ≡ y)
+content-read only_slot s r b c x y f g e =
+  let a : (s ≡ r) × (x ≡ y) = le-read 8 s r x y f.0 g.0 e in
+  (a.0, f.1 ∙ sym g.1, a.1)
+content-read only_block s r b c x y f g e =
+  let a : (b ≡ c) × (x ≡ y) = block-read b c x y f.1 g.1 e in
+  (f.0 ∙ sym g.0, a.0, a.1)
+content-read both s r b c x y f g e =
+  let a : (s ≡ r) × (block_bytes b ++ x ≡ block_bytes c ++ y) =
+    le-read 8 s r (block_bytes b ++ x) (block_bytes c ++ y) f.0 g.0
+      (sym (append_assoc (le 8 s) (block_bytes b) x) ∙ e ∙ append_assoc (le 8 r) (block_bytes c) y) in
+  let d : (b ≡ c) × (x ≡ y) = block-read b c x y f.1 g.1 a.1 in
+  (a.0, d.0, d.1)
+
+pub fact-read : (f g : Fact) (x y : List ℕ) → Fits f → Fits g
+    → fact_bytes f ++ x ≡ fact_bytes g ++ y → (f ≡ g) × (x ≡ y)
+fact-read f g x y h j e =
+  let d : tag f ∷ content (kind (tag f)) (place f) (about f) ++ x
+      ≡ tag g ∷ content (kind (tag g)) (place g) (about g) ++ y =
+    sym (ap (λ l. l ++ x) (shape f)) ∙ e ∙ ap (λ l. l ++ y) (shape g) in
+  let t : tag f ≡ tag g = head-eq d in
+  let r : Right (kind (tag f)) (place g) (about g) =
+    subst (λ n. Right (kind n) (place g) (about g)) (sym t) (right g j) in
+  let c : (place f ≡ place g) × (about f ≡ about g) × (x ≡ y) =
+    content-read (kind (tag f)) (place f) (place g) (about f) (about g) x y (right f h) r
+      (tail-eq d ∙ ap (λ n. content (kind n) (place g) (about g) ++ y) (sym t)) in
+  ( sym (whole f) ∙ ap (λ n. back n (place f) (about f)) t ∙ ap (λ s. back (tag g) s (about f)) c.0
+      ∙ ap (λ b. back (tag g) (place g) b) c.1 ∙ whole g
+  , c.2 )
+
+-- Many facts ------------------------------------------------------------------------------------------------
+
+pub facts-bytes-snoc : (fs : List Fact) (f : Fact) → facts_bytes (fs ++ [ f ]) ≡ facts_bytes fs ++ fact_bytes f
+facts-bytes-snoc [] f = append-nil (fact_bytes f)
+facts-bytes-snoc (g ∷ fs) f =
+  ap (λ l. fact_bytes g ++ l) (facts-bytes-snoc fs f)
+    ∙ sym (append_assoc (fact_bytes g) (facts_bytes fs) (fact_bytes f))
+
+pub fit-snoc : (fs : List Fact) (f : Fact) → AllFit fs → Fits f → AllFit (fs ++ [ f ])
+fit-snoc [] f a b = (b, tt)
+fit-snoc (g ∷ fs) f a b = (a.0, fit-snoc fs f a.1 b)
+
+pub never-nothing : (f : Fact) (x : List ℕ) → [] ≡ fact_bytes f ++ x → ⊥
+never-nothing f x e = absurd (grind (e, shape f))
+
+-- What is left after one fact is still the bytes of some facts.
+pub facts-after : (f : Fact) (rest after : List ℕ) (hs : List Fact) → Fits f → AllFit hs
+    → rest ≡ fact_bytes f ++ after → rest ≡ facts_bytes hs
+    → (js : List Fact) × AllFit js × (after ≡ facts_bytes js)
+facts-after f rest after [] h a e q = absurd (never-nothing f after (sym q ∙ e))
+facts-after f rest after (g ∷ hs) h a e q =
+  (hs, a.1, (fact-read f g after (facts_bytes hs) h a.0 (sym e ∙ q)).1)
+
+pub facts-read : (fs gs : List Fact) → AllFit fs → AllFit gs → facts_bytes fs ≡ facts_bytes gs → fs ≡ gs
+facts-read [] [] a b e = refl
+facts-read [] (g ∷ gs) a b e = absurd (never-nothing g (facts_bytes gs) e)
+facts-read (f ∷ fs) [] a b e = absurd (never-nothing f (facts_bytes fs) (sym e))
+facts-read (f ∷ fs) (g ∷ gs) a b e =
+  let r : (f ≡ g) × (facts_bytes fs ≡ facts_bytes gs) = fact-read f g (facts_bytes fs) (facts_bytes gs) a.0 b.0 e in
+  ap (λ h. h ∷ fs) r.0 ∙ ap (λ l. g ∷ l) (facts-read fs gs a.1 b.1 r.1)
+
+-- Records ---------------------------------------------------------------------------------------------------
+
+abbrev Parts : ℕ → List Fact → List ℕ → List ℕ
+Parts c fs x = le 4 (length (facts_bytes fs)) ++ (facts_bytes fs ++ (le 8 (next c fs) ++ x))
+
+pub record-parts : (c : ℕ) (fs : List Fact) (x : List ℕ) → record_bytes c fs ++ x ≡ Parts c fs x
+record-parts c fs x =
+  append_assoc (body fs) (le 8 (next c fs)) x
+    ∙ append_assoc (le 4 (length (facts_bytes fs))) (facts_bytes fs) (le 8 (next c fs) ++ x)
+
+pub record-read : (c : ℕ) (fs gs : List Fact) (x y : List ℕ) → AllFit fs → AllFit gs
+    → length (facts_bytes fs) < 2 ^ 32 → length (facts_bytes gs) < 2 ^ 32
+    → record_bytes c fs ++ x ≡ record_bytes c gs ++ y → (fs ≡ gs) × (x ≡ y)
+record-read c fs gs x y a b k l e =
+  let d : Parts c fs x ≡ Parts c gs y = sym (record-parts c fs x) ∙ e ∙ record-parts c gs y in
+  let n : (length (facts_bytes fs) ≡ length (facts_bytes gs))
+      × (facts_bytes fs ++ (le 8 (next c fs) ++ x) ≡ facts_bytes gs ++ (le 8 (next c gs) ++ y)) =
+    le-read 4 (length (facts_bytes fs)) (length (facts_bytes gs)) _ _ k l d in
+  let m : (facts_bytes fs ≡ facts_bytes gs) × (le 8 (next c fs) ++ x ≡ le 8 (next c gs) ++ y) =
+    same-front (facts_bytes fs) (facts_bytes gs) _ _ n.0 n.1 in
+  let f : fs ≡ gs = facts-read fs gs a b m.0 in
+  ( f
+  , (same-front (le 8 (next c fs)) (le 8 (next c gs)) x y
+      (le-length 8 (next c fs) ∙ sym (le-length 8 (next c gs))) m.1).1 )
+
+-- What `get_record` found, against what the bytes are -------------------------------------------------------
+
+pub cut-length : (n : ℕ) (l : List ℕ) → n ≤ length l → length (take n l) ≡ n
+cut-length zero l h = refl
+cut-length (suc n) [] h = absurd omega
+cut-length (suc n) (x ∷ l) h = ap suc (cut-length n l omega)
+
+pub cut-both : (n : ℕ) (l : List ℕ) → take n l ++ drop n l ≡ l
+cut-both zero l = refl
+cut-both (suc n) [] = refl
+cut-both (suc n) (x ∷ l) = ap (λ t. x ∷ t) (cut-both n l)
+
+pub take-past : (a b : List ℕ) (n : ℕ) → take (length a + n) (a ++ b) ≡ a ++ take n b
+take-past [] b n = ap (λ m. take m b) omega
+take-past (x ∷ l1) b n = ap (λ m. take m (x ∷ (l1 ++ b))) (more (length l1)) ∙ ap (λ t. x ∷ t) (take-past l1 b n)
+  where
+    more : (k : ℕ) → suc k + n ≡ suc (k + n)
+    more k = omega
+
+sum-fits : (h : ℕ) (bs : List ℕ) → h < 2 ^ 64 → sum h bs < 2 ^ 64
+sum-fits h [] l = l
+sum-fits h (b ∷ bs) l = sum-fits (bit_xor h b * 1099511628211 % 2 ^ 64) bs omega
+
+pub next-fits : (c : ℕ) (fs : List Fact) → next c fs < 2 ^ 64
+next-fits c fs =
+  let n : ℕ = length (facts_bytes fs) in
+  sum-fits (bit_xor (mix c) (n % 256) * 1099511628211 % 2 ^ 64) (le 3 (n / 256) ++ facts_bytes fs) omega
+
+-- The same file, cut as `get_record` cuts it.
+pub record Cut (bytes after : List ℕ) (len s : ℕ) (rest : List ℕ) : Type 0 where
+  pub front : bytes ≡ le 4 len ++ after
+  pub small : len < 256 ^ 4
+  pub there : len ≤ length after
+  pub tail : drop len after ≡ le 8 s ++ rest
+  pub sum_small : s < 256 ^ 8
+
+pub checked-is : (bytes after : List ℕ) (len s : ℕ) (rest : List ℕ) → Cut bytes after len s rest
+    → take (4 + len) bytes ≡ le 4 len ++ take len after
+checked-is bytes after len s rest k = ap (λ l. take (4 + len) l) k.front ∙ take-past (le 4 len) after len
+
+pub cut-reads : (c : ℕ) (bytes after : List ℕ) (len s : ℕ) (rest : List ℕ) (fs : List Fact)
+    → Cut bytes after len s rest → take len after ≡ facts_bytes fs → AllFit fs
+    → s ≡ sum (mix c) (take (4 + len) bytes) → Reads c bytes fs s rest
+cut-reads c bytes after len s rest fs k b a e =
+  let n : length (facts_bytes fs) ≡ len = ap length (sym b) ∙ cut-length len after k.there in
+  let w : take (4 + len) bytes ≡ body fs =
+    checked-is bytes after len s rest k ∙ ap (λ m. le 4 m ++ take len after) (sym n)
+      ∙ ap (λ l. le 4 (length (facts_bytes fs)) ++ l) b in
+  let x : s ≡ next c fs = e ∙ ap (λ l. sum (mix c) l) w in
+  let d : after ≡ facts_bytes fs ++ (le 8 (next c fs) ++ rest) =
+    sym (cut-both len after) ∙ ap (λ l. l ++ drop len after) b
+      ∙ ap (λ l. facts_bytes fs ++ l) (k.tail ∙ ap (λ m. le 8 m ++ rest) x) in
+  ( k.front ∙ ap (λ m. le 4 m ++ after) (sym n)
+      ∙ ap (λ l. le 4 (length (facts_bytes fs)) ++ l) d ∙ sym (record-parts c fs rest)
+  , x
+  , omega (n, k.small)
+  , a )
+
+-- If the bytes are a record, then the cut falls where its parts meet.
+pub cut-finds : (c : ℕ) (bytes after : List ℕ) (len s : ℕ) (rest : List ℕ) (gs : List Fact) (r : List ℕ)
+    → Cut bytes after len s rest → length (facts_bytes gs) < 2 ^ 32
+    → bytes ≡ record_bytes c gs ++ r
+    → (take len after ≡ facts_bytes gs) × (sum (mix c) (take (4 + len) bytes) ≡ s)
+cut-finds c bytes after len s rest gs r k l e =
+  let m : (len ≡ length (facts_bytes gs)) × (after ≡ facts_bytes gs ++ (le 8 (next c gs) ++ r)) =
+    le-read 4 len (length (facts_bytes gs)) _ _ k.small l (sym k.front ∙ e ∙ record-parts c gs r) in
+  let p : (take len after ≡ facts_bytes gs) × (drop len after ≡ le 8 (next c gs) ++ r) =
+    same-front (take len after) (facts_bytes gs) _ _ (cut-length len after k.there ∙ m.0)
+      (cut-both len after ∙ m.1) in
+  let q : (s ≡ next c gs) × (rest ≡ r) =
+    le-read 8 s (next c gs) rest r k.sum_small (next-fits c gs) (sym k.tail ∙ p.1) in
+  ( p.0
+  , ap (λ t. sum (mix c) t)
+      (checked-is bytes after len s rest k ∙ ap (λ n. le 4 n ++ take len after) m.0
+        ∙ ap (λ t. le 4 (length (facts_bytes gs)) ++ t) p.0)
+    ∙ sym q.0 )
+
+pub same-some : {A : Type 0} {x y : A} → some x ≡ some y → x ≡ y
+same-some e = grind (e)
+
+pub same-ok : {A B : Type 0} {x y : A} → Path (Result A B) (Ok x) (Ok y) → x ≡ y
+same-ok e = grind (e)

@@ -1,0 +1,335 @@
+-- The whole program never votes against itself, through crashes, power cuts and lost files.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.Bool use Bool, cond, false, true, true≢false
+from std.List use
+    List, Mem, Subset, [], append-nil, append_assoc, mem-append_left, mem-append_right, not-mem-nil, ◌++◌,
+    ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from votor.Crash use blank, woken
+from votor.Guard use FinalizeAlone, NotarizeOrSkip, OneNotarize
+from votor.Spec use Block, Event, History, State, Vote, notarize, slot_of
+from votor_proofs.Agree use Core
+from votor_proofs.Crash use Fine, fine-blank, sub-both
+from votor_proofs.Events use good-react
+from votor_proofs.Follow use heard
+from votor_proofs.Guard use finalize-alone, good-start, notarize-or-skip, one-notarize
+from votor_proofs.Memory use Kept, Recalls, dim, kept-react, rebuilt
+from votor_proofs.Mirror use Cell, Fact, Voter, all_facts, at, learn, learn_all, none_yet
+from votor_proofs.Node use
+    Act, Careful, Duty, Node, act, any, boot, commit, commit_anew, event, first, joined, lost, on_commit,
+    on_event, opened, resume, said, saved, stop, stop_late, stop_late_anew, wake
+from votor_proofs.Same use Full
+from votor_proofs.Steps use Good
+from votor_proofs.Theorem use
+    Alike-step, Knows, back, empty, from-empty, one-step, same-start, start, step, unheard-step
+from votor_proofs.Votes use Safe
+use votor.Spec as S
+use votor_proofs.Mirror as M
+
+-- A woken program, and the specification's after a restart from what the program knew.
+woken-full : (w m : Voter) (s : State)
+    → Recalls w m → w.pending ≡ [] → w.out ≡ [] → Knows m s → Full w (woken s.now)
+woken-full w m s r p o h =
+  let c : Core (record m { out = [] }) (record s { out = [] }) = h.core in record {
+    core = record {
+      root = r.root ∙ c.root; out = o;
+      chosen = λ b. ap (λ (d : Cell). M.is d.chosen b.id) (r.cells b.slot) ∙ c.chosen b;
+      voted = λ k. ap M.cell_voted (r.cells k) ∙ c.voted k;
+      skipped = λ k. ap (λ (d : Cell). d.skipped) (r.cells k) ∙ c.skipped k;
+      final = λ k. ap (λ (d : Cell). d.final) (r.cells k) ∙ c.final k;
+      spoiled = λ k. ap M.cell_spoiled (r.cells k) ∙ c.spoiled k;
+      rescued = λ k. ap (λ (d : Cell). d.rescued) (r.cells k) ∙ c.rescued k;
+      fallback = λ b. ap (λ (d : Cell). S.has (λ i. native.Bool.eqb b.id i) d.fallbacks) (r.cells b.slot) ∙ c.fallback b;
+      certified = λ b. ap (λ (d : Cell). S.has (λ i. native.Bool.eqb b.id i) d.certified) (r.cells b.slot) ∙ c.certified b;
+      ready = λ k q. ap (λ (d : Cell). S.has (S.same q) d.ready) (r.cells k) ∙ c.ready k q;
+      shred = λ k. ap (λ (d : Cell). d.shred) (r.cells k) };
+    waiting = rw p refl;
+    mine = rw p tt;
+    theirs = tt }
+
+-- What the program knew is as good a start as what the specification writes to disk.
+good-now : (M : List Vote) (s : State) → Good M s → Good M (woken s.now)
+good-now M s g = record {
+  safe = g.safe; backed = g.backed; covers = g.covers; kept = g.kept;
+  disk_backed = g.backed; disk_covers = g.covers; disk_kept = g.kept;
+  waiting = λ q m. absurd (not-mem-nil m) }
+
+record Plain (w : Voter) : Type 0 where
+  pending : w.pending ≡ []
+  out : w.out ≡ []
+  facts : w.facts ≡ []
+
+plain-learn : (f : Fact) (w : Voter) → Plain w → Plain (learn f w)
+plain-learn (M.voted_fact v) w p = record { pending = p.pending; out = p.out; facts = p.facts }
+plain-learn (M.certified_fact b) w p = record { pending = p.pending; out = p.out; facts = p.facts }
+plain-learn (M.ready_fact k b) w p = record { pending = p.pending; out = p.out; facts = p.facts }
+plain-learn (M.rooted_fact r) w p = record { pending = rw p.pending refl; out = p.out; facts = p.facts }
+
+plain-all : (fs : List Fact) (w : Voter) → Plain w → Plain (learn_all fs w)
+plain-all [] w p = p
+plain-all (f ∷ fs) w p = plain-all fs (learn f w) (plain-learn f w p)
+
+plain-wake : (d : List (List Fact)) → Plain (wake d)
+plain-wake d = plain-all (joined d) none_yet (record { pending = refl; out = refl; facts = refl })
+
+-- A file that a validator which sent the votes of `L` may wake up with.
+pub record Sure (L : List Vote) (d : List (List Fact)) : Type 0 where
+  known : List Vote
+  history : History
+  sent_known : Subset L known
+  good : Good known (woken history)
+  full : Full (wake d) (woken history)
+
+pub record Awake (L : List Vote) (n : Node) : Type 0 where
+  known : List Vote
+  state : State
+  sent_known : Subset L known
+  waiting_known : Subset n.waiting known
+  good : Good known state
+  full : Knows n.mind state
+  kept : Kept (joined n.disk) n.mind
+  sure : Sure L n.disk
+
+pub record Sound (L : List Vote) (n : Node) : Type 0 where
+  safe : Safe L
+  awake : n.silent ≡ false → Awake L n
+
+sure-of : (L K : List Vote) (s : State) (m : Voter) (d : List (List Fact))
+    → Subset L K → Good K s → Knows m s → Recalls (wake d) m → Sure L d
+sure-of L K s m d u g h r = record {
+  known = K; history = s.now; sent_known = u; good = good-now K s g;
+  full = woken-full (wake d) m s r (plain-wake d).pending (plain-wake d).out h }
+
+pub joined-snoc : (d : List (List Fact)) (r : List Fact) → joined (d ++ [ r ]) ≡ joined d ++ r
+joined-snoc [] r = append-nil r
+joined-snoc (x ∷ d) r = ap (λ l. x ++ l) (joined-snoc d r) ∙ sym (append_assoc x (joined d) r)
+
+-- After a record of what was new, after none when nothing was, after a whole new file.
+recalls-snoc : (d : List (List Fact)) (m : Voter) → Kept (joined d) m → Recalls (wake (d ++ [ m.facts ])) m
+recalls-snoc d m k = subst (λ l. Recalls (learn_all l none_yet) m) (sym (joined-snoc d m.facts)) k
+
+recalls-same : (d : List (List Fact)) (m : Voter) → Kept (joined d) m → any m.facts ≡ false → Recalls (wake d) m
+recalls-same d m k e =
+  subst (λ l. Recalls (learn_all l none_yet) m)
+    (ap (λ l. joined d ++ l) (none m.facts e) ∙ append-nil (joined d)) k
+  where
+    none : (l : List Fact) → any l ≡ false → l ≡ []
+    none [] x = refl
+    none (f ∷ l) x = absurd (true≢false x)
+
+recalls-anew : (m : Voter) → Recalls (wake [ all_facts m ]) m
+recalls-anew m = subst (λ l. Recalls (learn_all l none_yet) m) (sym (append-nil (all_facts m))) (rebuilt m)
+
+recalls-saved : (w m : Voter) → Recalls w m → Recalls w (saved m)
+recalls-saved w m r = record { root = r.root; cells = r.cells }
+
+kept-saved : (d : List (List Fact)) (m : Voter) → Recalls (wake d) m → Kept (joined d) (saved m)
+kept-saved d m r =
+  subst (λ l. Recalls (learn_all l none_yet) (saved m)) (sym (append-nil (joined d))) (recalls-saved _ m r)
+
+knows-saved : (m : Voter) (s : State) → Knows m s → Knows (saved m) s
+knows-saved m s h = record {
+  core = record {
+    root = h.core.root; out = h.core.out; chosen = h.core.chosen; voted = h.core.voted;
+    skipped = h.core.skipped; final = h.core.final; spoiled = h.core.spoiled;
+    rescued = h.core.rescued; fallback = h.core.fallback; certified = h.core.certified;
+    ready = h.core.ready; shred = h.core.shred };
+  waiting = h.waiting; mine = h.mine; theirs = h.theirs }
+
+dim-same : (c : Cell) → c.shred ≡ false → c ≡ dim c
+dim-same c e = ap (λ x. record c { shred = x }) e
+
+recalls-self : (w : Voter) (h : History) → Full w (woken h) → Recalls w w
+recalls-self w h f = record { root = refl; cells = λ k. dim-same (at w k) (f.core.shred k) }
+
+knows-woken : (w : Voter) (h : History) → Full w (woken h) → Knows w (woken h)
+knows-woken w h f = record {
+  core = record {
+    root = f.core.root; out = refl; chosen = f.core.chosen; voted = f.core.voted;
+    skipped = f.core.skipped; final = f.core.final; spoiled = f.core.spoiled;
+    rescued = f.core.rescued; fallback = f.core.fallback; certified = f.core.certified;
+    ready = f.core.ready; shred = f.core.shred };
+  waiting = f.waiting; mine = f.mine; theirs = f.theirs }
+
+awake-boot : (L : List Vote) (d : List (List Fact)) → Sure L d → Awake L (boot d)
+awake-boot L d u = record {
+  known = u.known; state = woken u.history; sent_known = u.sent_known;
+  waiting_known = λ a m. absurd (not-mem-nil m); good = u.good;
+  full = knows-woken (wake d) u.history u.full;
+  kept = subst (λ l. Recalls (learn_all l none_yet) (wake d))
+    (sym (ap (λ l. joined d ++ l) (plain-wake d).facts ∙ append-nil (joined d)))
+    (recalls-self (wake d) u.history u.full);
+  sure = u }
+
+-- A program that has just written what it knows, and waits with nothing.
+awake-saved : (L : List Vote) (n : Node) (d : List (List Fact)) (w : Awake L n)
+    → Recalls (wake d) n.mind
+    → Awake (L ++ n.waiting) (record n { mind = saved n.mind; waiting = []; disk = d })
+awake-saved L n d w r =
+  let u : Subset (L ++ n.waiting) w.known = sub-both L n.waiting w.known w.sent_known w.waiting_known in
+  record {
+    known = w.known; state = w.state; sent_known = u; waiting_known = λ a m. absurd (not-mem-nil m);
+    good = w.good; full = knows-saved n.mind w.state w.full; kept = kept-saved d n.mind r;
+    sure = sure-of (L ++ n.waiting) w.known w.state n.mind d u w.good w.full r }
+
+-- One event --------------------------------------------------------------------------------------------------
+
+awake-event : (L : List Vote) (e : Event) (n : Node) → Awake L n → Awake L (on_event e n)
+awake-event L e n w = go (heard e n.mind) refl
+  where
+    k : Kept (joined n.disk) (record (step n.mind e).0 { out = [] })
+    k = let a : Kept (joined n.disk) (record (n.mind) { out = [] }) = record { root = w.kept.root; cells = w.kept.cells } in
+      let b : Kept (joined n.disk) (step n.mind e).0 = kept-react (joined n.disk) e (record (n.mind) { out = [] }) w.full.mine a in
+      record { root = b.root; cells = b.cells }
+    go : (t : Bool) → heard e n.mind ≡ t → Awake L (on_event e n)
+    go true c =
+      let o : Alike-step e n.mind w.state = one-step e n.mind w.state w.full c in
+      let t : State = (S.step w.state e).0 in
+      let M : List Vote = w.known ++ (S.step w.state e).1 in
+      let v : Subset (step n.mind e).1 (S.step w.state e).1 = back _ _ o.1 in
+      record {
+        known = M; state = t;
+        sent_known = λ a m. mem-append_left _ (w.sent_known a m);
+        waiting_known = sub-both n.waiting (step n.mind e).1 M
+          (λ a m. mem-append_left _ (w.waiting_known a m))
+          (λ a m. mem-append_right w.known (v a m));
+        good = good-react w.known w.state e w.good;
+        full = o.0; kept = k; sure = w.sure }
+    go false c =
+      let u : ((step n.mind e).0 ≡ record (n.mind) { out = [] }) × ((step n.mind e).1 ≡ []) = unheard-step e n.mind c in
+      record {
+        known = w.known; state = w.state; sent_known = w.sent_known;
+        waiting_known = subst (λ l. Subset l w.known) (sym (ap (λ l. n.waiting ++ l) u.1 ∙ append-nil n.waiting)) w.waiting_known;
+        good = w.good;
+        full = subst (λ m. Knows m w.state) (sym u.0) w.full;
+        kept = k; sure = w.sure }
+
+-- The acts ---------------------------------------------------------------------------------------------------
+
+sound : (L : List Vote) (n : Node) → Safe L → Awake L n → Sound L n
+sound L n s w = record { safe = s; awake = λ e. w }
+
+-- An act that a silent program ignores, and that sends nothing.
+sound-unless : (L : List Vote) (a b : Node)
+    → Sound L a → (Awake L a → Awake L b) → Sound L (cond a.silent a b)
+sound-unless L a b s f = go a.silent refl
+  where
+    go : (c : Bool) → a.silent ≡ c → Sound L (cond c a b)
+    go true e = s
+    go false e = sound L b s.safe (f (s.awake e))
+
+safe-more : (L : List Vote) (n : Node) → Awake L n → Safe (L ++ n.waiting)
+safe-more L n w x y m k =
+  let u : Subset (L ++ n.waiting) w.known = sub-both L n.waiting w.known w.sent_known w.waiting_known in
+  w.good.safe x y (u x m) (u y k)
+
+-- An act that sends what waits.
+sound-sends : (L : List Vote) (n b : Node)
+    → Sound L n → (Awake L n → Awake (L ++ n.waiting) b)
+    → Sound (L ++ cond n.silent [] n.waiting) (cond n.silent n b)
+sound-sends L n b s f = go n.silent refl
+  where
+    go : (c : Bool) → n.silent ≡ c → Sound (L ++ cond c [] n.waiting) (cond c n b)
+    go true e = subst (λ l. Sound l n) (sym (append-nil L)) s
+    go false e = sound (L ++ n.waiting) b (safe-more L n (s.awake e)) (f (s.awake e))
+
+awake-commit : (L : List Vote) (n : Node) → Awake L n → Awake (L ++ n.waiting) (on_commit n)
+unfolding awake-saved
+awake-commit L n w = go n.waiting refl
+  where
+    none : (l : List Vote) → any l ≡ false → l ≡ []
+    none [] x = refl
+    none (f ∷ l) x = absurd (true≢false x)
+    facts : (c : Bool) → any n.mind.facts ≡ c
+        → Awake (L ++ n.waiting)
+          (cond c (record n { mind = saved n.mind; waiting = []; disk = n.disk ++ [ n.mind.facts ] })
+            (record n { waiting = [] }))
+    facts true e = awake-saved L n (n.disk ++ [ n.mind.facts ]) w (recalls-snoc n.disk n.mind w.kept)
+    facts false e =
+      let a : Awake (L ++ n.waiting) (record n { mind = saved n.mind; waiting = []; disk = n.disk }) =
+        awake-saved L n n.disk w (recalls-same n.disk n.mind w.kept e) in
+      record {
+        known = w.known; state = w.state; sent_known = a.sent_known;
+        waiting_known = λ a m. absurd (not-mem-nil m); good = w.good; full = w.full; kept = w.kept;
+        sure = a.sure }
+    go : (l : List Vote) → n.waiting ≡ l → Awake (L ++ n.waiting) (cond (any l)
+      (cond (any n.mind.facts)
+        (record n { mind = saved n.mind; waiting = []; disk = n.disk ++ [ n.mind.facts ] })
+        (record n { waiting = [] })) n)
+    go [] e = subst (λ l. Awake l n) (sym (ap (λ l. L ++ l) e ∙ append-nil L)) w
+    go (v ∷ l) e = facts (any n.mind.facts) refl
+
+sound-lost : (L : List Vote) (n : Node) → Sound L n → Sound L (record n { silent = true })
+sound-lost L n s = record { safe = s.safe; awake = λ e. absurd (true≢false e) }
+
+awake-opened : (L K : List Vote) (m : Voter) (s : State)
+    → Subset L K → Good K s → Knows m s → Awake L (opened m)
+awake-opened L K m s u g h = record {
+  known = K; state = s; sent_known = u; waiting_known = λ a x. absurd (not-mem-nil x);
+  good = g; full = knows-saved m s h; kept = kept-saved [ all_facts m ] m (recalls-anew m);
+  sure = sure-of L K s m [ all_facts m ] u g h (recalls-anew m) }
+
+sound-resume : (L : List Vote) (n : Node) (k : ℕ)
+    → Sound L n → ((v : Vote) → Mem v L → slot_of v < k)
+    → Sound L (cond n.silent (opened (empty (record { slot = k; id = 0 }))) n)
+sound-resume L n k s f = go n.silent
+  where
+    g : Block
+    g = record { slot = k; id = 0 }
+    go : (c : Bool) → Sound L (cond c (opened (empty (record { slot = k; id = 0 }))) n)
+    go true =
+      let b : Fine L (blank k) = fine-blank L k s.safe f in
+      sound L (opened (empty g)) s.safe
+        (awake-opened L b.0 (empty g) (woken (blank k)) b.1 b.2 (from-empty g))
+    go false = s
+
+quiet : (L : List Vote) (n : Node) → Sound L n → Sound (L ++ []) n
+quiet L n s = subst (λ l. Sound l n) (sym (append-nil L)) s
+
+pub sound-act : (L : List Vote) (n : Node) (a : Act) → Sound L n → Duty L a
+    → Sound (L ++ (act n a).1) (act n a).0
+sound-act L n (event e) s c =
+  quiet L (act n (event e)).0 (sound-unless L n (on_event e n) s (awake-event L e n))
+sound-act L n commit s c = sound-sends L n (on_commit n) s (awake-commit L n)
+sound-act L n commit_anew s c = sound-sends L n (opened n.mind) s (λ w.
+  let a : Awake (L ++ n.waiting) (record n { mind = saved n.mind; waiting = []; disk = [ all_facts n.mind ] }) =
+    awake-saved L n [ all_facts n.mind ] w (recalls-anew n.mind) in record {
+    known = a.known; state = a.state; sent_known = a.sent_known; waiting_known = a.waiting_known;
+    good = a.good; full = a.full; kept = a.kept; sure = a.sure })
+sound-act L n stop s c =
+  quiet L (act n stop).0 (sound-unless L n (boot n.disk) s (λ w. awake-boot L n.disk w.sure))
+sound-act L n stop_late s c =
+  quiet L (act n stop_late).0 (sound-unless L n (boot (n.disk ++ [ n.mind.facts ])) s (λ w.
+    awake-boot L _ (sure-of L w.known w.state n.mind _ w.sent_known w.good w.full
+      (recalls-snoc n.disk n.mind w.kept))))
+sound-act L n stop_late_anew s c =
+  quiet L (act n stop_late_anew).0 (sound-unless L n (boot [ all_facts n.mind ]) s (λ w.
+    awake-boot L _ (sure-of L w.known w.state n.mind _ w.sent_known w.good w.full (recalls-anew n.mind))))
+sound-act L n lost s c = quiet L (act n lost).0 (sound-lost L n s)
+sound-act L n (resume k) s c = quiet L (act n (resume k)).0 (sound-resume L n k s c)
+
+safe-said : (L : List Vote) (n : Node) (xs : List Act) → Sound L n → Careful L n xs → Safe (L ++ said n xs)
+safe-said L n [] s c = rw append-nil s.safe
+safe-said L n (a ∷ xs) s c =
+  subst Safe (append_assoc L (act n a).1 (said (act n a).0 xs))
+    (safe-said (L ++ (act n a).1) (act n a).0 xs (sound-act L n a s c.0) c.1)
+
+pub sound-first : (g : Block) → Sound [] (first g)
+sound-first g =
+  sound [] (first g) (λ v x m n. absurd (not-mem-nil m))
+    (awake-opened [] [ notarize g ] (start g) (S.start g) (λ a m. absurd (not-mem-nil m)) (good-start g) (same-start g))
+
+abbrev pub Never : List Vote → Type 0
+Never l = OneNotarize l × NotarizeOrSkip l × FinalizeAlone l
+
+pub sound-never : (L : List Vote) (n : Node) → Sound L n → Never L
+sound-never L n s = (one-notarize L s.safe, notarize-or-skip L s.safe, finalize-alone L s.safe)
+
+-- The theorem ------------------------------------------------------------------------------------------------
+
+pub never-against-itself : (g : Block) (xs : List Act) → Careful [] (first g) xs → Never (said (first g) xs)
+never-against-itself g xs c =
+  let s : Safe (said (first g) xs) = safe-said [] (first g) xs (sound-first g) c in
+  let l : List Vote = said (first g) xs in
+  (one-notarize l s, notarize-or-skip l s, finalize-alone l s)

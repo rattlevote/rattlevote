@@ -1,0 +1,177 @@
+-- The journal file, byte by byte.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌<◌, ◌^◌, bit_xor
+from Rattle.keeper.types use Keeper
+from Rattle.voter.types use
+    Block, Certified, Fact, Finalize, NotarFallback, Notarize, Ready, Rooted, Skip, SkipFallback, Vote, Voted, Voter
+from native.List use drop, length, take
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from votor_proofs.Node use Act, Node, commit, commit_anew
+pub from Rattle.voter.specs use block, event, facts, from_root, mind, votes
+pub from votor_proofs.Mirror use learn_all
+pub from votor_proofs.Keeper use Never, Sound
+pub from votor_proofs.Node use act, first, opened
+use Rattle.voter.specs as V
+use votor.Spec as S
+use votor_proofs.Mirror as M
+use votor_proofs.Node as N
+
+abbrev pub heard : S.Event → Act
+heard e = N.event e
+
+-- The low bytes of a number, the lowest one first.
+abbrev pub le : ℕ → ℕ → List ℕ
+le zero n = []
+le (suc k) n = n % 256 ∷ le k (n / 256)
+
+abbrev pub block_bytes : Block → List ℕ
+block_bytes b = le 8 b.slot ++ b.id
+
+abbrev pub fact_bytes : Fact → List ℕ
+fact_bytes (Voted (Skip k)) = 1 ∷ le 8 k
+fact_bytes (Voted (Finalize k)) = 2 ∷ le 8 k
+fact_bytes (Voted (SkipFallback k)) = 3 ∷ le 8 k
+fact_bytes (Rooted k) = 4 ∷ le 8 k
+fact_bytes (Voted (Notarize b)) = 5 ∷ block_bytes b
+fact_bytes (Voted (NotarFallback b)) = 6 ∷ block_bytes b
+fact_bytes (Certified b) = 7 ∷ block_bytes b
+fact_bytes (Ready k b) = 8 ∷ le 8 k ++ block_bytes b
+
+abbrev pub facts_bytes : List Fact → List ℕ
+facts_bytes [] = []
+facts_bytes (f ∷ fs) = fact_bytes f ++ facts_bytes fs
+
+abbrev pub mix : ℕ → ℕ
+mix seed = bit_xor seed 14695981039346656037
+
+abbrev pub sum : ℕ → List ℕ → ℕ
+sum h [] = h
+sum h (b ∷ bs) = sum (bit_xor h b * 1099511628211 % 2 ^ 64) bs
+
+-- A record, without its checksum, and its checksum.
+abbrev pub body : List Fact → List ℕ
+body fs = le 4 (length (facts_bytes fs)) ++ facts_bytes fs
+
+abbrev pub next : ℕ → List Fact → ℕ
+next chain fs = sum (mix chain) (body fs)
+
+abbrev pub record_bytes : ℕ → List Fact → List ℕ
+record_bytes chain fs = body fs ++ le 8 (next chain fs)
+
+-- A fact that the program can hold: its numbers fit, and an id has 32 bytes.
+abbrev pub BlockFits : Block → Type 0
+BlockFits b = (b.slot < 2 ^ 64) × (length b.id ≡ 32)
+
+abbrev pub Fits : Fact → Type 0
+Fits (Voted (Skip k)) = k < 2 ^ 64
+Fits (Voted (Finalize k)) = k < 2 ^ 64
+Fits (Voted (SkipFallback k)) = k < 2 ^ 64
+Fits (Rooted k) = k < 2 ^ 64
+Fits (Voted (Notarize b)) = BlockFits b
+Fits (Voted (NotarFallback b)) = BlockFits b
+Fits (Certified b) = BlockFits b
+Fits (Ready k b) = (k < 2 ^ 64) × BlockFits b
+
+abbrev pub AllFit : List Fact → Type 0
+AllFit [] = Unit
+AllFit (f ∷ fs) = Fits f × AllFit fs
+
+abbrev pub Written : ℕ → List Fact → List ℕ → ℕ → Type 0
+Written chain fs bytes sum =
+  (bytes ≡ record_bytes chain fs) × (sum ≡ next chain fs) × (length (facts_bytes fs) < 2 ^ 32) × AllFit fs
+
+-- These bytes are a record, and then `rest`.
+abbrev pub Reads : ℕ → List ℕ → List Fact → ℕ → List ℕ → Type 0
+Reads chain bytes fs sum rest =
+  (bytes ≡ record_bytes chain fs ++ rest) × (sum ≡ next chain fs) × (length (facts_bytes fs) < 2 ^ 32)
+    × AllFit fs
+
+-- These bytes don't start with a whole record.
+abbrev pub NoRecord : ℕ → List ℕ → Type 0
+NoRecord chain bytes =
+  (fs : List Fact) → (rest : List ℕ) → AllFit fs → length (facts_bytes fs) < 2 ^ 32
+    → ¬ (bytes ≡ record_bytes chain fs ++ rest)
+
+-- The file ------------------------------------------------------------------------------------------------
+
+-- "VOTOR-J1"
+abbrev pub magic : List ℕ
+magic = 86 ∷ 79 ∷ 84 ∷ 79 ∷ 82 ∷ 45 ∷ 74 ∷ [ 49 ]
+
+abbrev pub seed : List ℕ → ℕ
+seed owner = sum (mix 0) (magic ++ owner)
+
+abbrev pub header : List ℕ → List ℕ
+header owner = magic ++ owner ++ le 8 (seed owner)
+
+-- The records, each with the checksum of the one before.
+abbrev pub stream : ℕ → List (List Fact) → List ℕ
+stream c [] = []
+stream c (r ∷ rs) = record_bytes c r ++ stream (next c r) rs
+
+abbrev pub last : ℕ → List (List Fact) → ℕ
+last c [] = c
+last c (r ∷ rs) = last (next c r) rs
+
+abbrev pub file : List ℕ → List (List Fact) → List ℕ
+file owner rs = header owner ++ stream (seed owner) rs
+
+abbrev pub RecordsFit : List (List Fact) → Type 0
+RecordsFit [] = Unit
+RecordsFit (r ∷ rs) = ((length (facts_bytes r) < 2 ^ 32) × AllFit r) × RecordsFit rs
+
+abbrev pub records : List (List Fact) → List (List M.Fact)
+records [] = []
+records (r ∷ rs) = V.facts r ∷ records rs
+
+-- What `history` read: whole records, and then something that is none.
+abbrev pub History : List ℕ → List ℕ → Voter → ℕ → ℕ → Type 0
+History owner bytes v chain used =
+  (rs : List (List Fact)) × RecordsFit rs × (take used bytes ≡ file owner rs)
+    × NoRecord (last (seed owner) rs) (drop used bytes) × (chain ≡ last (seed owner) rs)
+    × (V.mind v ≡ N.wake (records rs))
+
+-- The program -----------------------------------------------------------------------------------------------
+
+-- The disk holds these records of this validator.
+abbrev pub Holds : {D : Type 0} → (D → List ℕ) → List ℕ → Keeper D → List (List M.Fact) → Type 0
+Holds text owner k d =
+  (rs : List (List Fact)) × RecordsFit rs × (records rs ≡ d) × (text k.disk ≡ file owner rs)
+    × (k.chain ≡ last (seed owner) rs)
+
+-- The program is in this state of the model, votor_proofs.Node.
+abbrev pub Is : {D : Type 0} → (D → List ℕ) → List ℕ → Keeper D → Node → Type 0
+Is text owner k n =
+  (n.silent ≡ k.broken) × (k.owner ≡ owner) × (k.broken ≡ false →
+    (n.mind ≡ V.mind k.voter) × (n.waiting ≡ V.votes k.waiting) × Holds text owner k n.disk)
+
+-- A commit was one of the two that the model has.
+abbrev pub Commits : {D : Type 0} → (D → List ℕ) → List ℕ → Node → Keeper D → List S.Vote → Type 0
+Commits text owner n k votes =
+  (a : Act) × ((a ≡ commit) ⊎ (a ≡ commit_anew)) × Is text owner k (act n a).0 × (votes ≡ (act n a).1)
+
+-- What a write leaves as it was.
+abbrev pub Wrote : {D : Type 0} → Keeper D → Keeper D → Type 0
+Wrote k l =
+  (l.waiting ≡ k.waiting) × (l.broken ≡ k.broken) × (l.owner ≡ k.owner)
+    × (V.mind l.voter ≡ N.saved (V.mind k.voter))
+
+abbrev pub grown : List M.Fact → List (List M.Fact) → List (List M.Fact)
+grown fs d = cond (N.any fs) (d ++ [ fs ]) d
+
+abbrev pub WroteMore : {D : Type 0} → (D → List ℕ) → Keeper D → Keeper D → Type 0
+WroteMore text k l =
+  Wrote k l × ((owner : List ℕ) → (d : List (List M.Fact)) → Holds text owner k d
+    → Holds text owner l (grown (V.mind k.voter).facts d))
+
+abbrev pub WroteAnew : {D : Type 0} → (D → List ℕ) → Keeper D → Keeper D → Type 0
+WroteAnew text k l = Wrote k l × Holds text k.owner l [ M.all_facts (V.mind k.voter) ]
+
+-- The file that `open` found, and the program that it gave.
+abbrev pub Reopened : {D : Type 0} → (D → List ℕ) → List ℕ → List ℕ → Keeper D → Type 0
+Reopened text owner found k =
+  (rs : List (List Fact)) × (rest : List ℕ) × RecordsFit rs × (found ≡ file owner rs ++ rest)
+    × NoRecord (last (seed owner) rs) rest × Is text owner k (N.boot (records rs))

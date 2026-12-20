@@ -9,12 +9,12 @@ from Rattle.core.specs.Sequences.Slice use Gets
 from Rattle.core.specs.Traits.Iterator use YieldsFirst
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
 from Rattle.voter.crate.proofs.Maps use
-    blocks-snoc, cells-drop, cells-past, cells-set, cells-snoc, cells-there, numbers-snoc, one-more,
+    blocks-snoc, cells-drop, cells-past, cells-set, cells-snoc, cells-there, facts-snoc, numbers-snoc, one-more,
     waiting-snoc
 from Rattle.voter.specs use
-    AllLater, Shows, block, blocks, cell, cells, event, events, grown, mind, number, numbers, vote,
+    AllLater, Shows, block, blocks, cell, cells, event, events, fact, facts, grown, mind, number, numbers, vote,
     voter, votes, votes_by_the_rules, waiting
-from Rattle.voter.types use Block, Cell, Event, Vote, Voter
+from Rattle.voter.types use Block, Cell, Event, Fact, Vote, Voter
 from native.List use drop_of_length-le, elements, get_elem?, get_or, lengths, replicate, set
 from std.List use append-nil, append_assoc
 from std.Path use ap, refl, subst, sym, ◌∙◌
@@ -90,18 +90,28 @@ grow-step olds cs x e le b =
 
 pub new-certified : (m : M.Voter) (b : S.Block) (c : M.Cell)
     → M.at m b.slot ≡ c → S.has (eqb b.id) c.certified ≡ false
-    → M.write b.slot (record (M.at m b.slot) { certified = (M.at m b.slot).certified ++ [ b.id ] }) m
-      ≡ M.learn_certified b m
+    → record (M.learn (M.certified_fact b) m) { facts = m.facts ++ [ M.certified_fact b ] } ≡ M.learn_certified b m
 new-certified m b c a e =
   let h : S.has (eqb b.id) (M.at m b.slot).certified ≡ false = ap (λ d. S.has (eqb b.id) d.certified) a ∙ e in
-  ap (λ t. cond t m (M.write b.slot (record (M.at m b.slot) { certified = (M.at m b.slot).certified ++ [ b.id ] }) m)) (sym h)
+  ap (λ t. cond t m (record (M.learn (M.certified_fact b) m) { facts = m.facts ++ [ M.certified_fact b ] })) (sym h)
 
 pub new-ready : (m : M.Voter) (k : ℕ) (p : S.Block) (c : M.Cell)
     → M.at m k ≡ c → S.has (S.same p) c.ready ≡ false
-    → M.write k (record (M.at m k) { ready = (M.at m k).ready ++ [ p ] }) m ≡ M.learn_ready k p m
+    → record (M.learn (M.ready_fact k p) m) { facts = m.facts ++ [ M.ready_fact k p ] } ≡ M.learn_ready k p m
 new-ready m k p c a e =
   let h : S.has (S.same p) (M.at m k).ready ≡ false = ap (λ d. S.has (S.same p) d.ready) a ∙ e in
-  ap (λ t. cond t m (M.write k (record (M.at m k) { ready = (M.at m k).ready ++ [ p ] }) m)) (sym h)
+  ap (λ t. cond t m (record (M.learn (M.ready_fact k p) m) { facts = m.facts ++ [ M.ready_fact k p ] })) (sym h)
+
+-- A fact is pushed after it was done.
+pub pushed : (v w new : Voter) (f : Fact) (fs : List Fact) (t : M.Voter)
+    → mind w ≡ t → t.facts ≡ (mind v).facts
+    → fs ≡ w.facts ++ [ f ] → new ≡ record w { facts = fs }
+    → mind new ≡ record t { facts = (mind v).facts ++ [ fact f ] }
+pushed v w new f fs t h k p q =
+  ap mind q
+    ∙ ap (λ l. record (mind w) { facts = l })
+      (ap facts p ∙ facts-snoc w.facts f ∙ ap (λ (x : M.Voter). x.facts ++ [ fact f ]) h ∙ ap (λ l. l ++ [ fact f ]) k)
+    ∙ ap (λ (x : M.Voter). record x { facts = (mind v).facts ++ [ fact f ] }) h
 
 -- Blocks that wait -------------------------------------------------------------------------------------
 
@@ -304,3 +314,16 @@ replay-end v done g rest all i n =
 pub votes-append : (xs ys : List Vote) → votes (xs ++ ys) ≡ votes xs ++ votes ys
 votes-append [] ys = refl
 votes-append (x ∷ xs) ys = ap (λ l. vote x ∷ l) (votes-append xs ys)
+
+-- The facts of one more slot were written.
+pub facts-step : (cs : List Cell) (i : ℕ) (x : Cell) (k : ℕ) (done next : List Fact) (all : List M.Fact)
+    → get_elem? cs i ≡ Some x
+    → facts done ++ M.cells_facts (k + i) (cells (drop i cs)) ≡ all
+    → facts next ≡ facts done ++ M.cell_facts (k + i) (cell x)
+    → facts next ++ M.cells_facts (k + (i + 1)) (cells (drop (i + 1) cs)) ≡ all
+facts-step cs i x k done next all e h f =
+  let n : k + (i + 1) ≡ suc (k + i) = omega in
+  let rest : List M.Fact = M.cells_facts (suc (k + i)) (cells (drop (i + 1) cs)) in
+  ap (λ j. facts next ++ M.cells_facts j (cells (drop (i + 1) cs))) n
+    ∙ ap (λ l. l ++ rest) f ∙ append_assoc (facts done) (M.cell_facts (k + i) (cell x)) rest
+    ∙ ap (λ l. facts done ++ M.cells_facts (k + i) (cells l)) (sym (drop_next cs i e)) ∙ h

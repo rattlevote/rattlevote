@@ -1,0 +1,457 @@
+-- What the journal gives back: the facts that were noted rebuild the memory, cell by cell. Only the
+-- waiting blocks, and the slots of which a first piece came in, are forgotten.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, replicate, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from votor.Spec use
+    Block, Event, Held, Vote, finalize, first_shred, has, held, leader_timeout, notar_fallback, notarize,
+    notarized, parent_ready, replayed, restart, rooted, safe_to_notar, safe_to_skip, same, skip,
+    skip_fallback, slot_of, standstill, timeout, window
+from votor_proofs.Agree use All, at-write
+from votor_proofs.Follow use heard
+from votor_proofs.Mirror use
+    Cell, Fact, Voter, at, blank, cast, cell_voted, certified_fact, learn, learn_all, mark, none_yet,
+    ready_fact, rooted_fact, voted_fact, write
+from votor_proofs.Same use write-look
+from votor_proofs.Waiting use Asc, asc-all, asc-low, notar-root
+use votor_proofs.Mirror as M
+
+abbrev pub dim : Cell → Cell
+dim c = record c { shred = false }
+
+-- A program that has just read its journal, beside the one that wrote it.
+pub record Recalls (w m : Voter) : Type 0 where
+  pub root : w.root ≡ m.root
+  pub cells : (k : ℕ) → at w k ≡ dim (at m k)
+
+-- Reading `l`, then what is not written yet, gives the memory of m back.
+abbrev pub Kept : List Fact → Voter → Type 0
+Kept l m = Recalls (learn_all (l ++ m.facts) none_yet) m
+
+learn-snoc : (l : List Fact) (f : Fact) (w : Voter) → learn_all (l ++ [ f ]) w ≡ learn f (learn_all l w)
+learn-snoc [] f w = refl
+learn-snoc (g ∷ l) f w = learn-snoc l f (learn g w)
+
+-- One cell changes in both.
+both-write : (w m : Voter) (k : ℕ) (c d : Cell)
+    → Recalls w m → m.root ≤ k → c ≡ dim d → Recalls (write k c w) (write k d m)
+both-write w m k c d h le e = record {
+  root = h.root;
+  cells = λ j. at-write w k j c (subst (λ r. r ≤ k) (sym h.root) le) ∙ go j (eqb j k) ∙ ap dim (sym (at-write m k j d le)) }
+  where
+    go : (j : ℕ) (b : Bool) → cond b c (at w j) ≡ dim (cond b d (at m j))
+    go j true = e
+    go j false = h.cells j
+
+dim-mark : (v : Vote) (c : Cell) → mark v (dim c) ≡ dim (mark v c)
+dim-mark (notarize b) c = refl
+dim-mark (skip k) c = refl
+dim-mark (finalize k) c = refl
+dim-mark (notar_fallback b) c = refl
+dim-mark (skip_fallback k) c = refl
+
+-- A fact is noted, and done.
+noted : (l : List Fact) (m n : Voter) (f : Fact)
+    → n.facts ≡ m.facts ++ [ f ]
+    → ((w : Voter) → Recalls w m → Recalls (learn f w) n)
+    → Kept l m → Kept l n
+noted l m n f e g h =
+  subst (λ x. Recalls x n)
+    (sym (ap (λ x. learn_all (l ++ x) none_yet) e
+      ∙ ap (λ x. learn_all x none_yet) (sym (append_assoc l m.facts [ f ]))
+      ∙ learn-snoc (l ++ m.facts) f none_yet))
+    (g (learn_all (l ++ m.facts) none_yet) h)
+
+kept-cast : (l : List Fact) (v : Vote) (m : Voter)
+    → Kept l m → m.root ≤ slot_of v → Kept l (cast v m)
+kept-cast l v m h le = noted l m (cast v m) (voted_fact v) refl
+  (λ w r. let b : Recalls _ (write (slot_of v) (mark v (at m (slot_of v))) m) =
+      both-write w m (slot_of v) (mark v (at w (slot_of v))) (mark v (at m (slot_of v))) r le
+        (ap (mark v) (r.cells (slot_of v)) ∙ dim-mark v (at m (slot_of v))) in
+    record { root = b.root; cells = b.cells }) h
+
+-- A choice between two.
+kept-cond : (l : List Fact) (t : Bool) (a b : Voter)
+    → (t ≡ true → Kept l a) → (t ≡ false → Kept l b) → Kept l (cond t a b)
+kept-cond l true a b f g = f refl
+kept-cond l false a b f g = g refl
+
+kept-final : (l : List Fact) (b : Block) (m : Voter)
+    → Kept l m → m.root ≤ b.slot → Kept l (M.try_final b m)
+kept-final l b m h le = kept-cond l (M.may_final b m) _ m (λ e. kept-cast l (finalize b.slot) m h le) (λ e. h)
+
+kept-notar : (l : List Fact) (q : Held) (m : Voter)
+    → Kept l m → m.root ≤ q.block.slot → Kept l (M.try_notar q m)
+kept-notar l q m h le = kept-cond l (M.may_notar q m) _ m
+  (λ e. kept-final l q.block (cast (notarize q.block) m) (kept-cast l (notarize q.block) m h le) le)
+  (λ e. h)
+
+kept-each : (l : List Fact) (qs : List Held) (m : Voter)
+    → Kept l m → All (λ (q : Held). m.root ≤ q.block.slot) qs → Kept l (M.each M.try_notar qs m)
+kept-each l [] m h a = h
+kept-each l (q ∷ qs) m h a = kept-each l qs (M.try_notar q m) (kept-notar l q m h a.0) (rw (notar-root q m) a.1)
+
+-- What waits is not in the journal.
+kept-waits : (l : List Fact) (m : Voter) (p : List Held) (o : List Vote)
+    → Kept l m → Kept l (record m { pending = p; out = o })
+kept-waits l m p o h = record { root = h.root; cells = h.cells }
+
+abbrev Later : Voter → Type 0
+Later m = All (λ (q : Held). m.root ≤ q.block.slot) m.pending
+
+kept-check : (l : List Fact) (m : Voter) → Kept l m → Later m → Kept l (M.check_pending m)
+kept-check l m h a =
+  let t : Voter = M.each M.try_notar m.pending m in kept-waits l t _ t.out (kept-each l m.pending m h a)
+
+kept-skip : (l : List Fact) (k : ℕ) (m : Voter) → Kept l m → Kept l (M.try_skip k m)
+kept-skip l k m h = kept-cond l (leb m.root k && not (cell_voted (at m k))) _ m
+  (λ e. kept-cast l (skip k) m h grind) (λ e. h)
+
+kept-skips : (l : List Fact) (ks : List ℕ) (m : Voter) → Kept l m → Kept l (M.each M.try_skip ks m)
+kept-skips l [] m h = h
+kept-skips l (k ∷ ks) m h = kept-skips l ks (M.try_skip k m) (kept-skip l k m h)
+
+skip-root : (k : ℕ) (m : Voter) → (M.try_skip k m).root ≡ m.root
+skip-root k m = go (leb m.root k && not (cell_voted (at m k)))
+  where
+    go : (t : Bool) → (cond t (cast (skip k) m) m).root ≡ m.root
+    go true = refl
+    go false = refl
+
+skips-root : (ks : List ℕ) (m : Voter) → (M.each M.try_skip ks m).root ≡ m.root
+skips-root [] m = refl
+skips-root (k ∷ ks) m = skips-root ks (M.try_skip k m) ∙ skip-root k m
+
+kept-certified : (l : List Fact) (b : Block) (m : Voter)
+    → Kept l m → m.root ≤ b.slot → Kept l (M.learn_certified b m)
+kept-certified l b m h le = kept-cond l (has (eqb b.id) (at m b.slot).certified) m _ (λ e. h)
+  (λ e. noted l m _ (certified_fact b) refl
+    (λ w r. let x : Recalls _ (write b.slot (record (at m b.slot) { certified = (at m b.slot).certified ++ [ b.id ] }) m) =
+        both-write w m b.slot _ _ r le
+          (ap (λ (c : Cell). record c { certified = c.certified ++ [ b.id ] }) (r.cells b.slot)) in
+      record { root = x.root; cells = x.cells }) h)
+
+kept-ready : (l : List Fact) (k : ℕ) (p : Block) (m : Voter)
+    → Kept l m → m.root ≤ k → Kept l (M.learn_ready k p m)
+kept-ready l k p m h le = kept-cond l (has (same p) (at m k).ready) m _ (λ e. h)
+  (λ e. noted l m _ (ready_fact k p) refl
+    (λ w r. let x : Recalls _ (write k (record (at m k) { ready = (at m k).ready ++ [ p ] }) m) =
+        both-write w m k _ _ r le
+          (ap (λ (c : Cell). record c { ready = c.ready ++ [ p ] }) (r.cells k)) in
+      record { root = x.root; cells = x.cells }) h)
+
+certified-same : (b : Block) (m : Voter)
+    → ((M.learn_certified b m).root ≡ m.root) × ((M.learn_certified b m).pending ≡ m.pending)
+certified-same b m = go (has (eqb b.id) (at m b.slot).certified) _
+  where
+    go : (t : Bool) (n : List Cell)
+        → ((cond t m (record m { cells = n; facts = m.facts ++ [ certified_fact b ] })).root ≡ m.root)
+          × ((cond t m (record m { cells = n; facts = m.facts ++ [ certified_fact b ] })).pending ≡ m.pending)
+    go true n = (refl, refl)
+    go false n = (refl, refl)
+
+ready-same : (k : ℕ) (p : Block) (m : Voter)
+    → ((M.learn_ready k p m).root ≡ m.root) × ((M.learn_ready k p m).pending ≡ m.pending)
+ready-same k p m = go (has (same p) (at m k).ready) _
+  where
+    go : (t : Bool) (n : List Cell)
+        → ((cond t m (record m { cells = n; facts = m.facts ++ [ ready_fact k p ] })).root ≡ m.root)
+          × ((cond t m (record m { cells = n; facts = m.facts ++ [ ready_fact k p ] })).pending ≡ m.pending)
+    go true n = (refl, refl)
+    go false n = (refl, refl)
+
+-- The root moves -----------------------------------------------------------------------------------------
+
+get-drop : (cs : List Cell) (n j : ℕ) → get_or (drop n cs) j blank ≡ get_or cs (n + j) blank
+get-drop cs zero j = ap (λ i. get_or cs i blank) omega
+get-drop [] (suc n) zero = refl
+get-drop [] (suc n) (suc j) = refl
+get-drop (c ∷ cs) (suc n) j = get-drop cs n j ∙ shift (n + j) (suc n + j) omega
+  where
+    shift : (i l : ℕ) → suc i ≡ l → get_or cs i blank ≡ get_or (c ∷ cs) l blank
+    shift i l e = ap (λ x. get_or (c ∷ cs) x blank) e
+
+at-forget : (m : Voter) (r k : ℕ) → m.root ≤ r → at (M.forget r m) k ≡ cond (ltb k r) blank (at m k)
+at-forget m r k le = go (ltb k r) refl
+  where
+    go : (t : Bool) → ltb k r ≡ t → at (M.forget r m) k ≡ cond (ltb k r) blank (at m k)
+    go true e = rw e refl
+    go false e =
+      let x : ltb k m.root ≡ false = grind in
+      let y : r - m.root + (k - r) ≡ k - m.root = let g : r ≤ k = grind in omega (le, g) in
+      rw (e, x) (get-drop m.cells (r - m.root) (k - r) ∙ ap (λ i. get_or m.cells i blank) y)
+
+both-forget : (w m : Voter) (r : ℕ) → Recalls w m → m.root ≤ r → Recalls (M.forget r w) (M.forget r m)
+both-forget w m r h le = record {
+  root = refl;
+  cells = λ k. at-forget w r k (subst (λ x. x ≤ r) (sym h.root) le) ∙ go k (ltb k r)
+    ∙ ap dim (sym (at-forget m r k le)) }
+  where
+    go : (k : ℕ) (t : Bool) → cond t blank (at w k) ≡ dim (cond t blank (at m k))
+    go k true = refl
+    go k false = h.cells k
+
+kept-rooted : (l : List Fact) (r : ℕ) (m : Voter) → Kept l m → m.root ≤ r → Kept l (M.on_rooted r m)
+kept-rooted l r m h le = noted l m _ (rooted_fact r) refl
+  (λ w x. let b : Recalls _ (M.forget r m) = both-forget w m r x le in
+    record { root = b.root; cells = b.cells }) h
+
+notar-waits : (q : Held) (m : Voter) → (M.try_notar q m).pending ≡ m.pending
+notar-waits q m = go (M.may_notar q m)
+  where
+    last : (t : Bool) (n : Voter) → (cond t (cast (finalize q.block.slot) n) n).pending ≡ n.pending
+    last true n = refl
+    last false n = refl
+    go : (t : Bool) → (cond t (M.try_final q.block (cast (notarize q.block) m)) m).pending ≡ m.pending
+    go true = last _ (cast (notarize q.block) m)
+    go false = refl
+
+-- Any event ----------------------------------------------------------------------------------------------
+
+kept-near : (l : List Fact) (k : ℕ) (m t : Voter)
+    → Kept l m → (m.root < k → Kept l t) → Kept l (M.near k m t)
+kept-near l k m t h f = kept-cond l (ltb m.root k && ltb (k - m.root) M.reach) t m (λ e. f grind) (λ e. h)
+
+later : (m : Voter) → Asc (suc m.root) m.pending → Later m
+later m a = asc-all m.root m.pending (asc-low m.root (suc m.root) m.pending omega a)
+
+kept-window : (l : List Fact) (c : Bool) (ks : List ℕ) (m : Voter)
+    → Kept l m → Kept l (cond c m (M.each M.try_skip ks m))
+kept-window l c ks m h = kept-cond l c m _ (λ e. h) (λ e. kept-skips l ks m h)
+
+pub kept-react : (l : List Fact) (e : Event) (m : Voter)
+    → Asc (suc m.root) m.pending → Kept l m → Kept l (M.react e m)
+kept-react l (replayed b p) m a h = kept-near l b.slot m _ h (λ lt.
+  kept-cond l (M.may_notar (held b p) m) _ _
+    (λ e. kept-check l (M.try_notar (held b p) m) (kept-notar l (held b p) m h omega)
+      (rw (notar-root (held b p) m, notar-waits (held b p) m) (later m a)))
+    (λ e. kept-cond l (cell_voted (at m b.slot)) m _ (λ f. h) (λ f. kept-waits l m _ m.out h)))
+kept-react l (notarized b) m a h = kept-near l b.slot m _ h (λ lt.
+  kept-final l b (M.learn_certified b m) (kept-certified l b m h omega)
+    (subst (λ r. r ≤ b.slot) (sym (certified-same b m).0) omega))
+kept-react l (parent_ready k p) m a h = kept-near l k m _ h (λ lt.
+  kept-check l (M.learn_ready k p m) (kept-ready l k p m h omega)
+    (rw ((ready-same k p m).0, (ready-same k p m).1) (later m a)))
+kept-react l (timeout k) m a h = kept-near l k m _ h (λ lt. kept-window l _ (window k) m h)
+kept-react l (leader_timeout k) m a h = kept-near l k m _ h (λ lt. kept-window l _ (window k) m h)
+kept-react l (first_shred k) m a h = kept-near l k m _ h (λ lt. record {
+  root = h.root;
+  cells = λ j. h.cells j ∙ sym (write-look dim m k j _ omega refl) })
+kept-react l (safe_to_notar b) m a h = kept-near l b.slot m _ h (λ lt.
+  let t : Voter = M.skip_window b.slot m in
+  let x : Kept l (M.skip_window b.slot m) = kept-skips l (window b.slot) m h in
+  kept-cond l _ _ _ (λ e. x)
+    (λ e. kept-cast l (notar_fallback b) t x (subst (λ r. r ≤ b.slot) (sym (skips-root (window b.slot) m)) omega)))
+kept-react l (safe_to_skip k) m a h = kept-near l k m _ h (λ lt.
+  let t : Voter = M.skip_window k m in
+  let x : Kept l (M.skip_window k m) = kept-skips l (window k) m h in
+  kept-cond l _ _ _ (λ e. x)
+    (λ e. kept-cast l (skip_fallback k) t x (subst (λ r. r ≤ k) (sym (skips-root (window k) m)) omega)))
+kept-react l (standstill k) m a h = kept-cond l (ltb k m.root) m _ (λ e. h) (λ e. kept-waits l m m.pending _ h)
+kept-react l (rooted r) m a h = kept-cond l (ltb m.root r) _ m (λ e. kept-rooted l r m h grind) (λ e. h)
+kept-react l restart m a h = h
+
+-- The whole memory, written at once ------------------------------------------------------------------------
+
+pub learn-app : (k l : List Fact) (w : Voter) → learn_all (k ++ l) w ≡ learn_all l (learn_all k w)
+learn-app [] l w = refl
+learn-app (f ∷ k) l w = learn-app k l (learn f w)
+
+-- Facts of one slot, learned one after the other, build its cell.
+record Built (w n : Voter) (k : ℕ) (c : Cell) : Type 0 where
+  root : n.root ≡ w.root
+  here : at n k ≡ c
+  else : (j : ℕ) → eqb j k ≡ false → at n j ≡ at w j
+
+built-write : (w n : Voter) (k : ℕ) (c d : Cell)
+    → w.root ≤ k → Built w n k c → Built w (write k d n) k d
+built-write w n k c d le b = record {
+  root = b.root;
+  here = at-write n k k d (subst (λ r. r ≤ k) (sym b.root) le) ∙ grind_qf;
+  else = λ j e. at-write n k j d (subst (λ r. r ≤ k) (sym b.root) le) ∙ rw e (b.else j e) }
+
+built-vote : (w n : Voter) (k : ℕ) (d : Cell) (v : Vote)
+    → w.root ≤ k → slot_of v ≡ k → Built w n k d → Built w (learn (voted_fact v) n) k (mark v d)
+built-vote w n k d v le s b =
+  subst (λ i. Built w (write i (mark v (at n i)) n) k (mark v d)) (sym s)
+    (subst (λ c. Built w (write k (mark v c) n) k (mark v d)) (sym b.here)
+      (built-write w n k d (mark v d) le b))
+
+voted-app : (a b : List Vote) → M.voted_facts (a ++ b) ≡ M.voted_facts a ++ M.voted_facts b
+voted-app [] b = refl
+voted-app (v ∷ a) b = ap (λ l. voted_fact v ∷ l) (voted-app a b)
+
+-- More facts of the same slot.
+built-more : (w n : Voter) (k : ℕ) (d : Cell) (a b : List Fact)
+    → Built w (learn_all b (learn_all a n)) k d → Built w (learn_all (a ++ b) n) k d
+built-more w n k d a b h = subst (λ x. Built w x k d) (sym (learn-app a b n)) h
+
+built-given : (w n : Voter) (k : ℕ) (d : Cell) (o : Option ℕ)
+    → w.root ≤ k → Built w n k d → d.chosen ≡ none
+    → Built w (learn_all (M.voted_facts (M.given_votes k o)) n) k (record d { chosen = o })
+built-given w n k d none le b e = subst (λ c. Built w n k (record d { chosen = c })) e b
+built-given w n k d (some i) le b e = built-vote w n k d (notarize (record { slot = k; id = i })) le refl b
+
+built-if : (w n : Voter) (k : ℕ) (d : Cell) (t : Bool) (v : Vote)
+    → w.root ≤ k → slot_of v ≡ k → Built w n k d
+    → Built w (learn_all (M.voted_facts (cond t [ v ] [])) n) k (cond t (mark v d) d)
+built-if w n k d true v le s b = built-vote w n k d v le s b
+built-if w n k d false v le s b = b
+
+built-fallbacks : (is : List ℕ) (w n : Voter) (k : ℕ) (d : Cell)
+    → w.root ≤ k → Built w n k d
+    → Built w (learn_all (M.voted_facts (M.fallback_votes k is)) n) k (record d { fallbacks = d.fallbacks ++ is })
+built-fallbacks [] w n k d le b =
+  subst (λ l. Built w n k (record d { fallbacks = l })) (sym (append-nil d.fallbacks)) b
+built-fallbacks (i ∷ is) w n k d le b =
+  let v : Vote = notar_fallback (record { slot = k; id = i }) in
+  subst (λ l. Built w (learn_all (M.voted_facts (M.fallback_votes k (i ∷ is))) n) k (record d { fallbacks = l }))
+    (append_assoc d.fallbacks [ i ] is)
+    (built-fallbacks is w (learn (voted_fact v) n) k (mark v d) le (built-vote w n k d v le refl b))
+
+built-certified : (is : List ℕ) (w n : Voter) (k : ℕ) (d : Cell)
+    → w.root ≤ k → Built w n k d
+    → Built w (learn_all (M.certified_facts k is) n) k (record d { certified = d.certified ++ is })
+built-certified [] w n k d le b =
+  subst (λ l. Built w n k (record d { certified = l })) (sym (append-nil d.certified)) b
+built-certified (i ∷ is) w n k d le b =
+  let f : Cell → Cell = λ c. record c { certified = c.certified ++ [ i ] } in
+  subst (λ l. Built w (learn_all (M.certified_facts k (i ∷ is)) n) k (record d { certified = l }))
+    (append_assoc d.certified [ i ] is)
+    (built-certified is w (write k (f (at n k)) n) k (f d) le
+      (subst (λ c. Built w (write k (f c) n) k (f d)) (sym b.here) (built-write w n k d (f d) le b)))
+
+built-ready : (ps : List Block) (w n : Voter) (k : ℕ) (d : Cell)
+    → w.root ≤ k → Built w n k d
+    → Built w (learn_all (M.ready_facts k ps) n) k (record d { ready = d.ready ++ ps })
+built-ready [] w n k d le b =
+  subst (λ l. Built w n k (record d { ready = l })) (sym (append-nil d.ready)) b
+built-ready (p ∷ ps) w n k d le b =
+  let f : Cell → Cell = λ c. record c { ready = c.ready ++ [ p ] } in
+  subst (λ l. Built w (learn_all (M.ready_facts k (p ∷ ps)) n) k (record d { ready = l }))
+    (append_assoc d.ready [ p ] ps)
+    (built-ready ps w (write k (f (at n k)) n) k (f d) le
+      (subst (λ c. Built w (write k (f c) n) k (f d)) (sym b.here) (built-write w n k d (f d) le b)))
+
+abbrev after_votes : Cell → Cell
+after_votes c =
+  let d : Cell = record blank { chosen = c.chosen } in
+  let d1 : Cell = cond c.skipped (mark (skip 0) d) d in
+  let d2 : Cell = cond c.final (mark (finalize 0) d1) d1 in
+  let d3 : Cell = record d2 { fallbacks = d2.fallbacks ++ c.fallbacks } in
+  cond c.rescued (mark (skip_fallback 0) d3) d3
+
+flags : (c : Cell) (a b r : Bool) → c.skipped ≡ a → c.final ≡ b → c.rescued ≡ r
+    → (let d4 : Cell = after_votes c in
+       let d5 : Cell = record d4 { certified = d4.certified ++ c.certified } in
+       record d5 { ready = d5.ready ++ c.ready }) ≡ dim c
+flags c true true true x y z = rw (x, y, z) refl
+flags c true true false x y z = rw (x, y, z) refl
+flags c true false true x y z = rw (x, y, z) refl
+flags c true false false x y z = rw (x, y, z) refl
+flags c false true true x y z = rw (x, y, z) refl
+flags c false true false x y z = rw (x, y, z) refl
+flags c false false true x y z = rw (x, y, z) refl
+flags c false false false x y z = rw (x, y, z) refl
+
+built-cell : (w : Voter) (k : ℕ) (c : Cell)
+    → w.root ≤ k → at w k ≡ blank → Built w (learn_all (M.cell_facts k c) w) k (dim c)
+built-cell w k c le e =
+  subst (λ d. Built w (learn_all (M.cell_facts k c) w) k d) (flags c _ _ _ refl refl refl)
+    (built-more w w k _ (M.voted_facts (M.cell_votes k c) ++ M.certified_facts k c.certified) (M.ready_facts k c.ready)
+      (built-ready c.ready w _ k _ le
+        (built-more w w k _ (M.voted_facts (M.cell_votes k c)) (M.certified_facts k c.certified)
+          (built-certified c.certified w _ k _ le votes))))
+  where
+    a0 : List Vote
+    a0 = M.given_votes k c.chosen
+    a1 : List Vote
+    a1 = cond c.skipped [ skip k ] []
+    a2 : List Vote
+    a2 = cond c.final [ finalize k ] []
+    a3 : List Vote
+    a3 = M.fallback_votes k c.fallbacks
+    a4 : List Vote
+    a4 = cond c.rescued [ skip_fallback k ] []
+    split : (n : Voter) (x y : List Vote)
+        → learn_all (M.voted_facts (x ++ y)) n ≡ learn_all (M.voted_facts y) (learn_all (M.voted_facts x) n)
+    split n x y = ap (λ l. learn_all l n) (voted-app x y) ∙ learn-app (M.voted_facts x) (M.voted_facts y) n
+    n0 : Voter
+    n0 = learn_all (M.voted_facts (M.given_votes k c.chosen)) w
+    n1 : Voter
+    n1 = learn_all (M.voted_facts (cond c.skipped [ skip k ] [])) n0
+    n2 : Voter
+    n2 = learn_all (M.voted_facts (cond c.final [ finalize k ] [])) n1
+    n3 : Voter
+    n3 = learn_all (M.voted_facts (M.fallback_votes k c.fallbacks)) n2
+    votes : Built w (learn_all (M.voted_facts (M.cell_votes k c)) w) k (after_votes c)
+    votes = subst (λ x. Built w x k (after_votes c))
+      (sym (split w (a0 ++ a1 ++ a2 ++ a3) a4
+        ∙ ap (learn_all (M.voted_facts a4)) (split w (a0 ++ a1 ++ a2) a3
+          ∙ ap (learn_all (M.voted_facts a3)) (split w (a0 ++ a1) a2
+            ∙ ap (learn_all (M.voted_facts a2)) (split w a0 a1)))))
+      (built-if w n3 k _ c.rescued (skip_fallback k) le refl
+        (built-fallbacks c.fallbacks w n2 k _ le
+          (built-if w n1 k _ c.final (finalize k) le refl
+            (built-if w n0 k _ c.skipped (skip k) le refl
+              (built-given w w k blank c.chosen le (record { root = refl; here = e; else = λ j x. refl }) refl)))))
+
+record Filled (w n : Voter) (k : ℕ) (cs : List Cell) : Type 0 where
+  root : n.root ≡ w.root
+  before : (j : ℕ) → j < k → at n j ≡ at w j
+  from : (j : ℕ) → k ≤ j → at n j ≡ dim (get_or cs (j - k) blank)
+
+filled : (cs : List Cell) (w : Voter) (k : ℕ)
+    → w.root ≤ k → ((j : ℕ) → k ≤ j → at w j ≡ blank) → Filled w (learn_all (M.cells_facts k cs) w) k cs
+filled [] w k le h = record { root = refl; before = λ j l. refl; from = λ j l. h j l ∙ refl }
+filled (c ∷ cs) w k le h =
+  let n : Voter = learn_all (M.cell_facts k c) w in
+  let b : Built w (learn_all (M.cell_facts k c) w) k (dim c) = built-cell w k c le (h k omega) in
+  let i : Filled (learn_all (M.cell_facts k c) w) (learn_all (M.cells_facts (suc k) cs) n) (suc k) cs =
+    filled cs n (suc k) (omega (b.root, le)) (λ j l. b.else j grind ∙ h j omega) in
+  subst (λ x. Filled w x k (c ∷ cs)) (sym (learn-app (M.cell_facts k c) (M.cells_facts (suc k) cs) w)) (record {
+    root = i.root ∙ b.root;
+    before = λ j l. i.before j omega ∙ b.else j grind;
+    from = λ j l. go j l (i.before k omega ∙ b.here) i.from (eqb j k) refl })
+  where
+    go : (j : ℕ) → k ≤ j
+        → at (learn_all (M.cells_facts (suc k) cs) (learn_all (M.cell_facts k c) w)) k ≡ dim c
+        → ((x : ℕ) → suc k ≤ x → at (learn_all (M.cells_facts (suc k) cs) (learn_all (M.cell_facts k c) w)) x
+          ≡ dim (get_or cs (x - suc k) blank))
+        → (t : Bool) → eqb j k ≡ t
+        → at (learn_all (M.cells_facts (suc k) cs) (learn_all (M.cell_facts k c) w)) j
+          ≡ dim (get_or (c ∷ cs) (j - k) blank)
+    go j l h f true e =
+      let p : j ≡ k = grind in
+      let z : j - k ≡ 0 = omega p in
+      ap (at (learn_all (M.cells_facts (suc k) cs) (learn_all (M.cell_facts k c) w))) p
+        ∙ h ∙ ap (λ x. dim (get_or (c ∷ cs) x blank)) (sym z)
+    go j l h f false e =
+      let z : suc (j - suc k) ≡ j - k = grind in
+      f j grind ∙ ap (λ x. dim (get_or (c ∷ cs) x blank)) z
+
+both-blank : (t : Bool) (k : ℕ) → cond t blank (at none_yet k) ≡ blank
+both-blank true k = refl
+both-blank false k = blank-at (ltb k 0)
+  where
+    blank-at : (t : Bool) → cond t blank (get_or [] (k - 0) blank) ≡ blank
+    blank-at true = refl
+    blank-at false = refl
+
+-- Writing the journal anew loses nothing that the old one held.
+pub rebuilt : (m : Voter) → Recalls (learn_all (M.all_facts m) none_yet) m
+rebuilt m =
+  let w : Voter = M.forget m.root none_yet in
+  let f : Filled _ _ m.root m.cells = filled m.cells w m.root omega (λ j l. at-forget none_yet m.root j omega ∙ both-blank (ltb j m.root) j) in record {
+    root = f.root;
+    cells = λ k. go k f (ltb k m.root) refl }
+  where
+    go : (k : ℕ) → Filled (M.forget m.root none_yet) (learn_all (M.all_facts m) none_yet) m.root m.cells
+        → (t : Bool) → ltb k m.root ≡ t → at (learn_all (M.all_facts m) none_yet) k ≡ dim (at m k)
+    go k f true e = f.before k grind ∙ at-forget none_yet m.root k omega ∙ both-blank (ltb k m.root) k ∙ rw e refl
+    go k f false e = f.from k grind ∙ rw e refl

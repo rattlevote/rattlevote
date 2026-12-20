@@ -22,7 +22,7 @@ use std.Logic.Or
 
 -- A record that a validator which sent the votes of `L` may wake up with. It may know of more votes,
 -- those that were written down and never sent.
-abbrev Fine : List Vote → History → Type 0
+abbrev pub Fine : List Vote → History → Type 0
 Fine L h = (M : List Vote) × Subset L M × Good M (woken h)
 
 -- Each element of a list has the property.
@@ -65,7 +65,7 @@ good-disk M s g = record {
   disk_backed = g.disk_backed; disk_covers = g.disk_covers; disk_kept = g.disk_kept;
   waiting = λ q m. absurd (not-mem-nil m) }
 
-sub-both : {A : Type 0} (xs ys zs : List A) → Subset xs zs → Subset ys zs → Subset (xs ++ ys) zs
+pub sub-both : {A : Type 0} (xs ys zs : List A) → Subset xs zs → Subset ys zs → Subset (xs ++ ys) zs
 sub-both xs ys zs f g a m = Or.elim Mem-prop (mem-append.0 m) (f a) (g a)
 
 awake-event : (L : List Vote) (e : Event) (b : Box) → Awake L b → Awake L (on_event e b)
@@ -108,7 +108,7 @@ safe-sync L b w x y m n =
   w.good.safe x y (s x m) (s y n)
 
 -- Nothing that was sent is of slot k or later, so an empty record from k on hides nothing.
-fine-blank : (L : List Vote) (k : ℕ)
+pub fine-blank : (L : List Vote) (k : ℕ)
     → Safe L → ((v : Vote) → Mem v L → slot_of v < k) → Fine L (blank k)
 fine-blank L k h f = (L, (λ a m. m), record {
   safe = h;

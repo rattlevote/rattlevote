@@ -1,0 +1,67 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use List, [], drop, length, take, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from Rattle.keeper.crate.given use
+    checksum-given, get_facts-given, header-given, history-given, new_record-given, play-given, put_id-given, put_number-given, recall_all-given
+use Rattle.keeper.crate.given as given
+from Rattle.keeper.specs use
+    AllFit, Is, RecordsFit, Sound, fact_bytes, facts, facts_bytes, file, last, le, learn_all, magic, mind, mix, records,
+    seed, sum, votes
+from Rattle.voter.types use Fact
+from votor_proofs.Node use Node, wake
+
+abbrev pub put_number {𝓁} : put_number-given {𝓁, _}
+put_number = record {
+  loop-n = λ now. now.out.old ++ le (now.args.size - now.for-counter) now.n ≡ now.args.out.old ++ le now.args.size now.args.number }
+
+abbrev pub put_id {𝓁} : put_id-given {𝓁, _}
+put_id = record { loop-b = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.args.id.now }
+
+abbrev pub checksum {𝓁} : checksum-given {𝓁, _}
+checksum = record { loop-b = λ now. sum now.h now.b-iterator ≡ sum (mix now.args.seed) now.args.bytes.now }
+
+abbrev pub new_record {𝓁} : new_record-given {𝓁, _}
+new_record = record { loop-fact = λ now.
+    (now.body ++ facts_bytes now.fact-iterator ≡ facts_bytes now.args.facts.now)
+    × (AllFit now.fact-iterator → AllFit now.args.facts.now) }
+
+-- What was read, then what is left; and if the bytes are those of some facts, so is what is left.
+abbrev pub get_facts {𝓁} : get_facts-given {𝓁, _}
+get_facts = record {
+  loop-rest = λ now.
+    (now.args.bytes.now ≡ facts_bytes now.facts ++ now.rest.now)
+    × AllFit now.facts
+    × ((gs : List Fact) → AllFit gs → now.args.bytes.now ≡ facts_bytes gs
+      → (hs : List Fact) × AllFit hs × (now.rest.now ≡ facts_bytes hs));
+  loop-rest-measure = λ now. length now.rest }
+
+abbrev pub get_number-size {𝓁} : given.get_number-size-type {𝓁}
+get_number-size bytes size = size
+
+
+abbrev pub header {𝓁} : header-given {𝓁, _}
+header = record { loop-b = λ now. now.out ++ now.b-iterator ≡ magic }
+
+abbrev pub recall_all {𝓁} : recall_all-given {𝓁, _}
+recall_all = record {
+  loop-fact = λ now.
+    learn_all (facts now.fact-iterator) (mind now.voter.old)
+      ≡ learn_all (facts now.args.facts) (mind now.args.voter.old) }
+
+abbrev pub history {𝓁} : history-given {𝓁, _}
+history = record {
+  loop-rest = λ now.
+    (rs : List (List Fact)) × RecordsFit rs
+      × (now.args.bytes.now ≡ file now.args.owner.now rs ++ now.rest.now)
+      × (now.chain ≡ last (seed now.args.owner.now) rs)
+      × (mind now.voter ≡ wake (records rs));
+  loop-rest-measure = λ now. length now.rest }
+
+
+-- The program is in a state of the model that the votes so far led to.
+abbrev pub play {𝓁} : (generics : _) → play-given {𝓁, _} generics
+play generics = record {
+  loop-event = λ now.
+    (n : Node) × Is generics.D-Disk.text now.args.owner now.keeper n × Sound (votes now.votes) n }

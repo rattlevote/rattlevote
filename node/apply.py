@@ -14,8 +14,9 @@ edit("votor/Cargo.toml", ("wincode = { workspace = true, features = [\"alloc\"] 
 edit("votor/src/lib.rs", ("pub mod vote_history;\n", "pub mod rattle;\npub mod vote_history;\n"))
 edit("votor/src/voting_utils.rs",
   ("    SavedVoteHistoryError(#[from] VoteHistoryError),\n", "    SavedVoteHistoryError(#[from] VoteHistoryError),\n    #[error(\"Rattlevote's journal: {0}\")]\n    Journal(std::io::Error),\n"),
-  ("    pub(crate) vote_history: VoteHistory,\n", "    pub(crate) vote_history: VoteHistory,\n    /// When it is here, it decides, and `vote_history` follows.\n    pub(crate) rattle: Option<votor_core::Guarded>,\n"))
-edit("votor/src/votor.rs", ("            vote_history,\n            vote_account_pubkey", "            vote_history,\n            rattle: None,\n            vote_account_pubkey"))
+  ("    pub(crate) vote_history: VoteHistory,\n", "    pub(crate) vote_history: VoteHistory,\n    /// When it is here, it decides, and `vote_history` follows.\n    pub(crate) rattle: Option<votor_core::Guarded>,\n    /// When it is here, it only looks on.\n    pub(crate) watch: Option<crate::rattle::Watch>,\n"),
+  ("    context.vote_history.add_vote(vote);\n", "    context.vote_history.add_vote(vote);\n    if let Some(watch) = &mut context.watch {\n        watch.theirs.push(vote);\n    }\n"))
+edit("votor/src/votor.rs", ("            vote_history,\n            vote_account_pubkey", "            vote_history,\n            rattle: None,\n            watch: None,\n            vote_account_pubkey"))
 edit("core/src/validator.rs", ("    match VoteHistory::restore(config.vote_history_storage.as_ref(), identity) {\n",
  """    if let Some(vote_history) = agave_votor::rattle::history(identity)
         .map_err(|err| format!("Rattlevote's journal of {identity}: {err}"))?
@@ -26,6 +27,35 @@ edit("core/src/validator.rs", ("    match VoteHistory::restore(config.vote_histo
 """))
 E_ = "votor/src/event_handler.rs"
 edit(E_,
+ ("                let votes = Self::handle_event(\n", "                let again = matches!(event, VotorEvent::Standstill(_));\n                let votes = Self::handle_event(\n"),
+ ("                event_processing_time.stop();\n", "                event_processing_time.stop();\n                if let Some(watch) = &mut vctx.watch {\n                    watch.compare(&local_context.my_pubkey, again);\n                }\n"),
+ ("""        let mut votes = vec![];
+        match event {
+""", """        let mut votes = vec![];
+        // The parents that are ready and the roots are shown where Agave deals with them.
+        let seen = match &event {
+            VotorEvent::Block(CompletedBlock { bank, .. }) => {
+                let (block, parent) = Self::get_block_parent_block(bank);
+                Some(Event::Replayed {
+                    block: rattle::mine(block),
+                    parent: rattle::mine(parent),
+                })
+            }
+            VotorEvent::BlockNotarized(block) => Some(Event::Notarized(rattle::mine(*block))),
+            VotorEvent::FirstShred(slot) => Some(Event::FirstShred(*slot)),
+            VotorEvent::TimeoutCrashedLeader(slot) => Some(Event::LeaderTimeout(*slot)),
+            VotorEvent::Timeout(slot) => Some(Event::Timeout(*slot)),
+            VotorEvent::SafeToNotar(block) => Some(Event::SafeToNotar(rattle::mine(*block))),
+            VotorEvent::SafeToSkip(slot) => Some(Event::SafeToSkip(*slot)),
+            VotorEvent::Standstill(slot) => Some(Event::Standstill(*slot)),
+            _ => None,
+        };
+        if let Some(seen) = seen {
+            rattle::show(vctx, seen);
+        }
+        match event {
+"""),
+ ("            info!(\"{my_pubkey}: Refreshing vote {vote:?}\");\n", "            info!(\"{my_pubkey}: Refreshing vote {vote:?}\");\n            if let Some(watch) = &mut voting_context.watch {\n                watch.theirs.push(vote);\n            }\n"),
  ("        event_handler::stats::EventHandlerStats,\n", "        event_handler::stats::EventHandlerStats,\n        rattle,\n"),
  ("    VotingError(#[from] VoteError),\n", "    VotingError(#[from] VoteError),\n    #[error(\"Rattlevote's journal: {0}\")]\n    Journal(std::io::Error),\n"),
  ("            Self::send_vote_history_to_consensus_pool(&local_context.my_pubkey, &mut vctx)?;\n\n            while",
@@ -44,6 +74,11 @@ edit(E_,
         vctx.rattle = rattle::open(me, local_context.genesis_block, root)
             .inspect_err(|e| error!("{me}: Rattlevote's journal: {e}"))
             .map_err(EventLoopError::Journal)?;
+        let afresh = vctx.vote_history.votes_cast_since(0).is_empty();
+        vctx.watch = None;
+        vctx.watch = rattle::watch(me, local_context.genesis_block, root, afresh)
+            .inspect_err(|e| error!("{me}: Rattlevote cannot watch: {e}"))
+            .map_err(EventLoopError::Journal)?;
         Ok(())
     }
 
@@ -54,6 +89,8 @@ edit(E_,
             let parent = rattle::mine(parent_block);
             rattle::decide(my_pubkey, Event::ParentReady { slot, parent }, vctx, votes)?;
         } else {
+            let parent = rattle::mine(parent_block);
+            rattle::show(vctx, Event::ParentReady { slot, parent });
             Self::check_pending_blocks(my_pubkey, &mut local_context.pending_blocks, vctx, votes)?;
         }
         let root_bank"""),
@@ -162,4 +199,5 @@ edit("votor/src/root_utils.rs", ("    vctx.vote_history.set_root(new_root_slot);
         // It only forgets: no vote comes out, and the next record that is saved tells it.
         ours.handle(votor_core::Event::Rooted(new_root_slot));
     }
+    crate::rattle::show(vctx, votor_core::Event::Rooted(new_root_slot));
 """))

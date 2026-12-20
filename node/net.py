@@ -1,9 +1,12 @@
 """A private network of 4 real validators on this machine, with test money only.
 
-  python3 net.py AGAVE FOLDER rattle|agave SECONDS [--kill]
+  python3 net.py AGAVE FOLDER rattle|agave|watch SECONDS [--kill] [--worst] [--observer]
 
 --kill: one validator after the other is stopped with kill -9, then started again.
 --worst: all of them at once; then one loses its journal, and has to refuse to vote.
+--observer: with watch. After a while a 5th node joins from a snapshot, without the right to vote; it
+is stopped with kill -9, and joins again.
+watch: Agave decides, Rattlevote looks on, and their votes are compared.
 It ends with what the votes in the logs say: every vote is logged before it leaves.
 """
 import json, os, random, re, resource, shutil, signal, subprocess, sys, time, urllib.request
@@ -50,7 +53,10 @@ def setup():
 
 def start(i, first=False, alone=False, more=()):
     env = dict(os.environ, RUST_LOG="solana=info,agave=info", RUST_BACKTRACE="1")
-    env.pop("RATTLEVOTE", None), env.pop("RATTLEVOTE_FIRST_START", None)
+    for name in ("RATTLEVOTE", "RATTLEVOTE_FIRST_START", "RATTLEVOTE_WATCH"):
+        env.pop(name, None)
+    if mode == "watch":
+        env["RATTLEVOTE_WATCH"] = str(dir / "journals")
     if mode == "rattle":
         env["RATTLEVOTE"] = str(dir / "journals")
         if first:
@@ -64,6 +70,12 @@ def start(i, first=False, alone=False, more=()):
             "--no-genesis-fetch", "--no-incremental-snapshots", "--no-xdp", "--log", "-", *more]
     if not alone:
         args += ["--entrypoint", "127.0.0.1:8001" if i else "127.0.0.1:8101"]
+    if "--observer" in sys.argv:
+        if i < N:
+            args += ["--full-snapshot-interval-slots", 100]
+        else:
+            args = [a for a in args if a not in ("--no-snapshot-fetch", "--no-genesis-fetch", node(i) / "vote.json", "--vote-account")]
+            args += ["--no-voting"]
     log = open(node(i) / "log", "ab")
     procs[i] = subprocess.Popen([str(bin / "agave-validator"), *map(str, args)], env=env, stdout=log, stderr=log)
 
@@ -78,6 +90,34 @@ def slot(i, commitment="finalized"):
 def wait_for_0():
     while slot(0, "processed") is None and procs[0].poll() is None:
         time.sleep(0.2)
+
+def observer():
+    if not node(N).exists():
+        node(N).mkdir()
+        sh(bin / "solana-keygen", "new", "--no-passphrase", "-so", node(N) / "identity.json")
+    start(N)
+
+def watched(i):
+    """What Rattlevote said beside Agave, and whether it said the same."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", (node(i) / "log").read_text(errors="replace"))
+    lives = re.split(r"Rattlevote watches, ", text)[1:]
+    good = bool(lives)
+    for n, life in enumerate(lives):
+        ours, bad = defaultdict(set), []
+        for kind, s, rest in re.findall(r"Rattlevote would vote: (\w+)\(.*?slot: (\d+)(.*)", life):
+            ours[int(s)].add((kind, rest))
+        for s, v in ours.items():
+            kinds = [k for k, _ in v]
+            if kinds.count("Notarize") > 1 or {"Notarize", "Skip"} <= set(kinds) or \
+               ("Finalize" in kinds and set(kinds) & {"Skip", "SkipFallback", "NotarizeFallback"}):
+                bad.append(s)
+        told = re.findall(r"Rattlevote watched (.*)", life)
+        differ = life.count("Rattlevote DIFFERS") + life.count("stops watching")
+        n_votes = sum(map(len, ours.values()))
+        print(f"  node {i}, life {n + 1}, {life.split(',')[0]}: {n_votes} votes, slots {min(ours, default=None)} to "
+              f"{max(ours, default=None)}, {differ} differences, contradictions: {bad or 0}; last word: {told[-1] if told else None}")
+        good &= not differ and not bad and n_votes > 0
+    return good
 
 def votes(i):
     """(notarized, finalized, skipped, other) of one validator, from its log, all its lives together."""
@@ -113,7 +153,7 @@ try:
         i or wait_for_0()
     began, next_kill, down, killed = time.time(), 45, None, 0
     rng = random.Random(7)
-    last = 0
+    last = stage = 0
     while time.time() - began < seconds:
         time.sleep(0.25)
         t = time.time() - began
@@ -131,9 +171,15 @@ try:
         elif down is not None and t > up_at:
             start(down); print(f"{t:5.0f}s  node {down} started again", flush=True)
             down, next_kill = None, t + 18
+        if "--observer" in sys.argv:
+            if stage == 0 and t > 60:
+                observer(); stage = 1; print(f"{t:5.0f}s  node {N} joins to look on", flush=True)
+            elif stage == 1 and t > 60 + (seconds - 60) / 2:
+                procs[N].send_signal(signal.SIGKILL); procs[N].wait(); observer(); stage = 2
+                print(f"{t:5.0f}s  kill -9 on node {N}, and it joins again", flush=True)
         if t - last > 10:
             last = t
-            print(f"{t:5.0f}s  final slots {[slot(i) for i in range(N)]}", flush=True)
+            print(f"{t:5.0f}s  final slots {[slot(i) for i in sorted(procs)]}", flush=True)
     if "--worst" in sys.argv and ok:
         before = slot(0)
         for p in procs.values(): p.send_signal(signal.SIGKILL)
@@ -176,6 +222,9 @@ for i in range(N):
         seen = [int(s) for s in re.findall(r"Rattlevote: .*slot: (\d+)", life)]
         print(f"    start {n}: {len(seen)} votes, slots {min(seen, default=None)} to {max(seen, default=None)}")
         ok &= len(seen) > 0
+if mode == "watch":
+    for i in sorted(procs):
+        ok &= watched(i)
 for f in sorted((dir / "journals").iterdir()):
     print(f.name[:8], f.stat().st_size, "bytes")
 print("OK" if ok else "FAILED")

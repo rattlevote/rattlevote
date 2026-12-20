@@ -24,12 +24,27 @@ On 20 December 2026, on a Linux server with 8 virtual cores:
 
 Each run was made once or twice: the 152 and the 161 do not say that one is faster than the other.
 
+## Looking on
+
+With `RATTLEVOTE_WATCH=<folder>`, Agave decides and Rattlevote gets the same events beside it. The two answers are compared after each event. What Rattlevote says is logged and dropped: its code has no way to a signature or to the network. This is meant for a node without the right to vote (`--no-voting`).
+
+Same machine, same day:
+
+| Run | Votes compared | Differences |
+|---|---|---|
+| 4 validators that vote, 175 s | 3,271 | 0 |
+| In the same run, a 5th node without the right to vote, which joined from a snapshot, then again after `kill -9` | 213 | 0 |
+| 4 validators, two of them stopped with `kill -9` | 1,838 | 0 |
+| A fault planted in Rattlevote: no `finalize` at each 50th slot | 824 | 7, on all 4 validators, at slots 50 and 100 |
+
+Agave saves no history when it does not vote. After a restart of such a node, both begin afresh, so this does not test our memory across restarts. The runs above do.
+
 ## What this does not show
 
 - `kill -9` stops the program, not the machine: what the system had in memory still reaches the disk. No machine was unplugged.
 - All 4 validators share one machine, with no real network delay, no attacker and almost no transactions.
 - The link in `rattle.rs` is tested, not proved. The proofs stop at [`core/`](../core).
-- A change of identity while running, a move from the old consensus, and snapshots were not tried.
+- A change of identity while running and a move from the old consensus were not tried.
 - Agave also refuses to start, by default, when a validator that voted has lost its history. That lock was off in the last run, to try ours.
 
 ## Do it again
@@ -42,6 +57,7 @@ python3 node/apply.py agave core
 (cd agave && cargo +1.97.1 build --release -p agave-validator -p solana-genesis -p solana-keygen)
 python3 node/net.py agave run-1 rattle 165 --kill
 python3 node/net.py agave run-2 rattle 40 --worst
+python3 node/net.py agave run-3 watch 175 --observer
 ```
 
 `RATTLEVOTE=<folder>` turns Rattlevote on and says where the journals go. `RATTLEVOTE_FIRST_START=1` lets a validator that never voted make its journal. Without a journal and without that word from a human, it refuses to vote.

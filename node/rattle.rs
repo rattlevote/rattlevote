@@ -5,6 +5,10 @@
 //! Off unless `RATTLEVOTE` names the folder of the journals. `RATTLEVOTE_FIRST_START=1` lets a
 //! validator that never voted make its journal. Without a journal and without it, the validator
 //! refuses to vote: whether it voted before is for a human to say.
+//!
+//! `RATTLEVOTE_WATCH` names a folder for the other way: Agave decides, Rattlevote gets the same events
+//! beside it, and the two answers are compared. What Rattlevote says is then logged and dropped: there
+//! is no way from `Watch` to a signature or to the network.
 
 use {
     crate::{
@@ -20,7 +24,12 @@ use {
     solana_clock::Slot,
     solana_hash::Hash,
     solana_pubkey::Pubkey,
-    std::{io, path::PathBuf, sync::Arc},
+    std::{
+        io,
+        path::PathBuf,
+        sync::Arc,
+        time::{Duration, Instant},
+    },
     votor_core::{
         Guarded, Lost,
         voter::{Event, Fact},
@@ -48,10 +57,6 @@ fn vote(v: votor_core::Vote) -> Vote {
 fn path(me: &Pubkey) -> Option<PathBuf> {
     let dir = std::env::var_os("RATTLEVOTE")?;
     Some(PathBuf::from(dir).join(format!("{me}.journal")))
-}
-
-pub fn is_on() -> bool {
-    std::env::var_os("RATTLEVOTE").is_some()
 }
 
 fn why(lost: Lost) -> io::Error {
@@ -154,4 +159,112 @@ pub(crate) fn again(
         votes.push(BLSOp::RefreshVotes { votes: messages });
     }
     Ok(())
+}
+
+/// Rattlevote beside Agave: same events, and nothing leaves.
+pub(crate) struct Watch {
+    journal: Guarded,
+    /// The answers to the event in hand.
+    ours: Vec<Vote>,
+    pub(crate) theirs: Vec<Vote>,
+    events: u64,
+    votes: u64,
+    differences: u64,
+    slowest: Duration,
+    told: Instant,
+}
+
+/// None when nobody asked to watch. Agave saves no history when it does not vote, so after a restart
+/// it starts afresh: then so do we, and the old journal is put aside.
+pub(crate) fn watch(
+    me: &Pubkey,
+    genesis: Block,
+    root: Slot,
+    afresh: bool,
+) -> io::Result<Option<Watch>> {
+    let Some(dir) = std::env::var_os("RATTLEVOTE_WATCH") else { return Ok(None) };
+    if std::env::var_os("RATTLEVOTE").is_some() {
+        return Err(io::Error::other("RATTLEVOTE and RATTLEVOTE_WATCH: choose one"));
+    }
+    let path = PathBuf::from(dir).join(format!("{me}.watch"));
+    if afresh && path.try_exists()? {
+        let old = (1..).map(|n| path.with_extension(format!("watch-{n}")));
+        let free = old.into_iter().find(|p| !p.exists()).expect("a free name");
+        std::fs::rename(&path, free)?;
+    }
+    let mut journal = if path.try_exists()? {
+        Guarded::open(&path, me.to_bytes()).map_err(why)?
+    } else {
+        Guarded::create(&path, me.to_bytes(), mine(genesis))?
+    };
+    if root > journal.root() {
+        journal.handle(Event::Rooted(root));
+    }
+    info!("{me}: Rattlevote watches, afresh {afresh}, root {}, sends nothing", journal.root());
+    Ok(Some(Watch {
+        journal,
+        ours: Vec::new(),
+        theirs: Vec::new(),
+        events: 0,
+        votes: 0,
+        differences: 0,
+        slowest: Duration::ZERO,
+        told: Instant::now(),
+    }))
+}
+
+impl Watch {
+    pub(crate) fn see(&mut self, event: Event) -> io::Result<()> {
+        let start = Instant::now();
+        self.journal.handle(event);
+        let votes = self.journal.commit()?;
+        self.slowest = self.slowest.max(start.elapsed());
+        self.ours.extend(votes.into_iter().map(vote));
+        Ok(())
+    }
+
+    /// After each event of Agave's. `again`: old votes, which come in no special order.
+    pub(crate) fn compare(&mut self, me: &Pubkey, again: bool) {
+        let (mut ours, mut theirs) =
+            (std::mem::take(&mut self.ours), std::mem::take(&mut self.theirs));
+        if again {
+            ours.sort_by_key(|v| format!("{v:?}"));
+            theirs.sort_by_key(|v| format!("{v:?}"));
+        }
+        self.events += 1;
+        self.votes += ours.len() as u64;
+        if !again {
+            for vote in &ours {
+                info!("{me}: Rattlevote would vote: {vote:?}");
+            }
+        }
+        if ours != theirs {
+            self.differences += 1;
+            error!("{me}: Rattlevote DIFFERS: ours {ours:?}, Agave's {theirs:?}");
+        }
+        if self.told.elapsed() > Duration::from_secs(10) {
+            self.told = Instant::now();
+            info!(
+                "{me}: Rattlevote watched {} events, {} votes, {} differences, root {}, journal {} \
+                 bytes, slowest {} us",
+                self.events,
+                self.votes,
+                self.differences,
+                self.journal.root(),
+                self.journal.journal_size(),
+                self.slowest.as_micros()
+            );
+            self.slowest = Duration::ZERO;
+        }
+    }
+}
+
+/// Shows an event to the one who watches, if there is one. Agave goes on even if our disk fails.
+pub(crate) fn show(vctx: &mut VotingContext, event: Event) {
+    if let Some(watch) = &mut vctx.watch
+        && let Err(e) = watch.see(event)
+    {
+        error!("Rattlevote stops watching: {e}");
+        vctx.watch = None;
+    }
 }

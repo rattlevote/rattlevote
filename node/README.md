@@ -56,6 +56,17 @@ With Agave 4.3.2:
 
 Agave saves no history when it does not vote. After a restart of such a node, both begin afresh, so this does not test our memory across restarts. The runs above do.
 
+On **Solana mainnet**, on 20 December 2026: a node without the right to vote looked on for 3 h 13, with Agave 4.5.1 and the link from before the cases below.
+
+| | |
+|---|---|
+| Votes compared | 54,268 |
+| Differences | 0 |
+| Final blocks for which our `notarize` named that block | 48,957 |
+| Final blocks for which it named another | 0 |
+
+The network was calm: once the node had caught up, there was no `skip` to decide. Nothing was sent.
+
 ## When a validator could forget
 
 A vote saved on the disk is worth nothing if the wrong disk is read. [`cases.py`](cases.py) plays these moments on private networks, and the chain itself says whether the validator votes. All of it passes, with no contradictory vote between all the machines that shared an identity.
